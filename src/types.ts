@@ -352,6 +352,8 @@ export interface SiteSettings {
   introLogoOpacity?: number;
   introEnabled: boolean;
   introDurationMs: number;
+  introTitleText?: string;
+  introShowTitle?: boolean;
   introSubtitle: string;
   introRibbonText?: string;
   introShowRibbon?: boolean;

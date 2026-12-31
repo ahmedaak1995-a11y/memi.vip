@@ -70,6 +70,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   introLogoOpacity: 1,
   introEnabled: true,
   introDurationMs: 2800,
+  introTitleText: '',
+  introShowTitle: false,
   introSubtitle: '',
   introRibbonText: '',
   introShowRibbon: false,
@@ -660,6 +662,14 @@ function readSnapshotFromDisk(): StoredSnapshot {
           typeof parsed.settings?.introShowFilmstrip === 'boolean'
             ? parsed.settings.introShowFilmstrip
             : DEFAULT_SITE_SETTINGS.introShowFilmstrip,
+        introTitleText:
+          typeof parsed.settings?.introTitleText === 'string'
+            ? parsed.settings.introTitleText
+            : DEFAULT_SITE_SETTINGS.introTitleText,
+        introShowTitle:
+          typeof parsed.settings?.introShowTitle === 'boolean'
+            ? parsed.settings.introShowTitle
+            : DEFAULT_SITE_SETTINGS.introShowTitle,
         introRibbonText:
           typeof parsed.settings?.introRibbonText === 'string'
             ? parsed.settings.introRibbonText
@@ -827,7 +837,7 @@ export function ensurePermanentApiKey(): {key: string; createdAt: number; previe
 
   if (cachedSnapshot.permanentApiKeyEncrypted && cachedSnapshot.permanentApiKeyHash) {
     const existing = decryptSecretValue(cachedSnapshot.permanentApiKeyEncrypted);
-    if (existing) {
+    if (existing && existing !== 'mimi2027') {
       const preview =
         existing.length > 10 ? `${existing.slice(0, 4)}...${existing.slice(-4)}` : `${existing.slice(0, 3)}***`;
       return {
@@ -839,11 +849,11 @@ export function ensurePermanentApiKey(): {key: string; createdAt: number; previe
   }
 
   // Default fixed key requested by platform owner, stored AES-256-GCM encrypted & SHA-256 hashed
-  const defaultFixedKey = 'mimi2027';
+  const defaultFixedKey = 'memi2027';
   const encrypted = encryptSecretValue(defaultFixedKey);
   const hash = crypto.createHash('sha256').update(defaultFixedKey, 'utf8').digest('hex');
   const now = Date.now();
-  const preview = 'mimi...2027';
+  const preview = 'memi...2027';
 
   writeSnapshotQuietly({
     ...cachedSnapshot,
@@ -908,7 +918,7 @@ export function verifyPermanentApiKey(provided: string): boolean {
 
   if (envKey) {
     const envHash = crypto.createHash('sha256').update(envKey, 'utf8').digest();
-    if (crypto.timingSafeEqual(providedHash, envHash)) return true;
+    return crypto.timingSafeEqual(providedHash, envHash);
   }
 
   ensurePermanentApiKey();
@@ -1159,9 +1169,17 @@ export function updateSiteSettings(partial: Partial<SiteSettings>): SiteSettings
     introEnabled:
       typeof partial.introEnabled === 'boolean' ? partial.introEnabled : current.introEnabled,
     introDurationMs,
+    introTitleText:
+      typeof partial.introTitleText === 'string'
+        ? clampString(partial.introTitleText, 90, '')
+        : current.introTitleText ?? '',
+    introShowTitle:
+      typeof partial.introShowTitle === 'boolean'
+        ? partial.introShowTitle
+        : current.introShowTitle ?? false,
     introSubtitle:
       typeof partial.introSubtitle === 'string'
-        ? clampString(partial.introSubtitle, 140, '')
+        ? clampString(partial.introSubtitle, 180, '')
         : current.introSubtitle ?? '',
     introEffect:
       partial.introEffect && (allowedIntroEffects as readonly string[]).includes(partial.introEffect)

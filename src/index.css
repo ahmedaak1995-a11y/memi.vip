@@ -2972,6 +2972,24 @@ html[data-player-fs="true"] .animate-view-enter {
   -webkit-backdrop-filter: blur(18px);
 }
 
+.mimi-player-shell[data-mimi-idle="true"] {
+  cursor: none;
+}
+
+.mimi-player-shell[data-mimi-idle="true"] .vds-controls,
+.mimi-player-shell[data-mimi-idle="true"] .vds-controls-group,
+.mimi-player-shell[data-mimi-idle="true"] .vds-gesture-hint,
+.mimi-player-shell[data-mimi-idle="true"] [data-part="controls"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 260ms ease !important;
+}
+
+.mimi-player-shell[data-mimi-idle="false"] .vds-controls,
+.mimi-player-shell[data-mimi-idle="false"] [data-part="controls"] {
+  transition: opacity 180ms ease;
+}
+
 /* ============================================================
    Cinematic Intro → Site Automatic Reveal Animation
    ============================================================ */

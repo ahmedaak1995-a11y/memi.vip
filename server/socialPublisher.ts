@@ -485,7 +485,7 @@ function renderCallbackHtml(platform: SocialPlatform, success: boolean, errorMes
           window.opener.postMessage(msg, window.location.origin);
           setTimeout(function () { window.close(); }, 300);
         } else {
-          window.location.href = '/admin';
+          window.location.href = '/memi';
         }
       })();
     </script>

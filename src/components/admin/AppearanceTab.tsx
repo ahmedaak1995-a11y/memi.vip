@@ -15,7 +15,15 @@ import {
   LOGO_COVER_STYLES,
   getLogoCoverStyle,
 } from '../../lib/logoCoverStyles.ts';
+import {INTRO_LOGO_EFFECTS, INTRO_TEXT_EFFECTS} from '../../lib/playerEffects.ts';
 import {type AppearanceTabProps, safeReadJson} from './types.ts';
+
+const INTRO_SCENE_EFFECTS: Array<{id: NonNullable<SiteSettings['introEffect']>; label: string}> = [
+  {id: 'cinema-zoom', label: 'زوم سينمائي ناعم (Ken Burns)'},
+  {id: 'crimson-burst', label: 'انفجار طاقة متوهج'},
+  {id: 'focus-reveal', label: 'كشف بؤري من الضباب'},
+  {id: 'anamorphic-rise', label: 'أشعة أنامورفيك صاعدة'},
+];
 
 const INTRO_GLOW_PRESETS = [
   {hex: '#ff1f4b', label: 'قرمزي'},
@@ -59,6 +67,7 @@ export function AppearanceTab({
   const [uploadingPlayerLogo, setUploadingPlayerLogo] = useState(false);
   const [uploadingIntroLogo, setUploadingIntroLogo] = useState(false);
   const [showIntroPreview, setShowIntroPreview] = useState(false);
+  const [introPreviewKey, setIntroPreviewKey] = useState(0);
   const [previewPosters, setPreviewPosters] = useState<IntroPosterItem[]>([]);
   const [previewStep, setPreviewStep] = useState(0);
   const sc = settings.siteControls || {};
@@ -381,19 +390,22 @@ export function AppearanceTab({
       <section className="rounded-xl bg-[#111118] border border-white/[0.07] p-5 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
           <div>
-            <h2 className="text-sm font-bold text-white">استوديو الانترو السينمائي (قوالب + فيديو)</h2>
+            <h2 className="text-sm font-bold text-white">استوديو الانترو السينمائي الكامل (قوالب + فيديو + كلمات + مؤثرات)</h2>
             <p className="text-[11px] text-zinc-400 mt-0.5">
-              تحكم كامل بالقالب أو الفيديو، اللون، الحجم، المدة، الشعار، النص، وزر التخطي — بدون أي شريط تحميل.
+              تحكم شامل بكل تفاصيل الانترو: المشهد، الشعار ({INTRO_LOGO_EFFECTS.length} مؤثر حقيقي)، العنوان والكلمات ({INTRO_TEXT_EFFECTS.length} مؤثر احترافي)، الشريط، الفاصل، المدة، وزر التخطي.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setShowIntroPreview(true)}
+              onClick={() => {
+                setIntroPreviewKey((k) => k + 1);
+                setShowIntroPreview(true);
+              }}
               className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-xs font-bold text-white cursor-pointer whitespace-nowrap"
             >
               <Eye className="w-3.5 h-3.5 text-[#ff4d6d]" />
-              <span>معاينة حية</span>
+              <span>معاينة كاملة</span>
             </button>
             <button
               type="button"
@@ -405,6 +417,28 @@ export function AppearanceTab({
               <span>{saving ? 'جارٍ الحفظ...' : 'حفظ الانترو'}</span>
             </button>
           </div>
+        </div>
+
+        {/* Inline Live Stage Preview */}
+        <div className="relative w-full aspect-[16/7] max-h-[280px] rounded-2xl overflow-hidden bg-[#040203] border border-white/[0.12] shadow-2xl">
+          <CinematicIntro
+            key={`inline-${introPreviewKey}-${settings.introMode || 'poster'}-${settings.introTemplate || 'obsidian-iris'}-${settings.introEffect || 'cinema-zoom'}-${settings.introLogoEffect || 'clean-cinema-scale'}-${settings.introTitleEffect || 'gold-shimmer'}-${settings.introTextEffect || 'word-cascade'}-${settings.introGlowColor || '#ff1f4b'}-${settings.introShowLogo !== false}-${settings.introShowTitle}-${settings.introShowRibbon}-${settings.introShowDivider}-${settings.introShowFilmstrip}-${settings.introTextSize || 'md'}`}
+            settings={settings}
+            posters={previewPosters}
+            previewMode
+            onComplete={() => {}}
+          />
+          <button
+            type="button"
+            onClick={() => setIntroPreviewKey((k) => k + 1)}
+            className="absolute top-2.5 right-2.5 z-30 inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-black/75 hover:bg-black border border-white/20 text-[11px] font-bold text-white backdrop-blur-md cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3 text-[#ff4d6d]" />
+            <span>إعادة تشغيل المؤثر</span>
+          </button>
+          <span className="absolute top-2.5 left-2.5 z-30 px-2.5 py-1 rounded-full bg-black/70 border border-white/15 text-[10.5px] font-bold text-zinc-200 backdrop-blur-md">
+            معاينة مباشرة
+          </span>
         </div>
 
         {/* Mode Switcher */}
@@ -429,7 +463,7 @@ export function AppearanceTab({
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            فيديو تلقائي بدل الصور (MP4 / WebM / MOV)
+            فيديو تلقائي بدل القالب (MP4 / WebM / MOV)
           </button>
         </div>
 
@@ -510,104 +544,91 @@ export function AppearanceTab({
           </div>
         </div>
 
-        {/* Live Video Preview when video mode is active */}
-        {settings.introMode === 'video' && settings.introVideoUrl && (
-          <div className="relative w-full aspect-[16/6.5] max-h-[220px] rounded-xl overflow-hidden bg-[#040203] border border-white/[0.1]">
-            <video
-              key={settings.introVideoUrl}
-              src={settings.introVideoUrl}
-              autoPlay
-              muted
-              loop
-              playsInline
-              className={`w-full h-full ${
-                settings.introVideoFit === 'contain' ? 'object-contain' : 'object-cover'
-              }`}
-            />
-            <span className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[10.5px] font-bold text-white">
-              معاينة حية للفيديو النشط
-            </span>
+        {/* Scene, Logo & Backdrop Controls */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 rounded-xl bg-[#0c0508] border border-white/[0.06] p-4">
+          <div className="lg:col-span-4 border-b border-white/[0.06] pb-2">
+            <h3 className="text-xs font-bold text-white">إعدادات المشهد والخلفية وحركة الشعار</h3>
           </div>
-        )}
 
-        {/* Full Video Upload & URL Controls */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <label className="space-y-1.5 block md:col-span-2">
-            <span className="text-xs font-medium text-zinc-400">رابط فيديو الانترو (أو ارفع فيديو مباشرة بالأسفل)</span>
+            <span className="text-xs font-medium text-zinc-400">مؤثر دخول المشهد والخلفية</span>
+            <select
+              value={settings.introEffect || 'cinema-zoom'}
+              onChange={(e) =>
+                updateField('introEffect', e.target.value as SiteSettings['introEffect'])
+              }
+              className={inputCls}
+            >
+              {INTRO_SCENE_EFFECTS.map((ef) => (
+                <option key={ef.id} value={ef.id}>
+                  {ef.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5 block md:col-span-2">
+            <span className="text-xs font-medium text-zinc-400">
+              مؤثر عرض الشعار ({INTRO_LOGO_EFFECTS.length} مؤثر حقيقي)
+            </span>
+            <select
+              value={settings.introLogoEffect || 'clean-cinema-scale'}
+              onChange={(e) => updateField('introLogoEffect', e.target.value)}
+              className={inputCls}
+            >
+              {INTRO_LOGO_EFFECTS.map((fx) => (
+                <option key={fx.id} value={fx.id}>
+                  {fx.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5 block md:col-span-2">
+            <span className="text-xs font-medium text-zinc-400">رابط صورة خلفية الانترو (اختياري)</span>
             <input
               type="text"
               dir="ltr"
-              value={settings.introVideoUrl || ''}
-              onChange={(e) => updateField('introVideoUrl', e.target.value)}
-              placeholder="/assets/mimi-intro-drama.mp4"
+              value={settings.introBackdropUrl || ''}
+              onChange={(e) => updateField('introBackdropUrl', e.target.value)}
+              placeholder="/assets/splash-backdrop-4k.jpg (اتركه فارغاً لخلفية سوداء نقية)"
               className={`${inputCls} font-mono text-xs`}
             />
           </label>
 
-          <div className="space-y-1.5 md:col-span-2">
-            <span className="text-xs font-medium text-zinc-400 block">
-              أيقونة الانترو (رفع من الجهاز أو رابط مباشر — بدون نيون أو كلمات)
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                dir="ltr"
-                value={settings.introLogoUrl || ''}
-                onChange={(e) => updateField('introLogoUrl', e.target.value)}
-                placeholder="اتركه فارغاً لاستخدام أيقونة المنصة"
-                className={`${inputCls} font-mono text-xs flex-1 min-w-[180px]`}
-              />
-              <label className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg bg-[#ff1f4b] hover:bg-[#ff3b61] text-white text-xs font-bold cursor-pointer transition-colors whitespace-nowrap">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{uploadingIntroLogo ? 'جارٍ الرفع...' : 'رفع أيقونة'}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/webp,image/jpeg,image/gif"
-                  className="hidden"
-                  disabled={uploadingIntroLogo}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) void handleIntroLogoUpload(file);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  const pLogo = settings.playerLogoUrl || DEFAULT_PLAYER_LOGO_URL;
-                  onChange({...settings, introLogoUrl: pLogo});
-                  onNotify('ok', 'تم نسخ شعار المشغل لأيقونة الانترو — اضغط حفظ الانترو');
-                }}
-                className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs font-semibold text-zinc-200 cursor-pointer whitespace-nowrap"
-              >
-                <span>نسخ شعار المشغل</span>
-              </button>
-            </div>
-          </div>
-
           <label className="space-y-1.5 block">
-            <span className="text-xs font-medium text-zinc-400">طريقة عرض الفيديو</span>
-            <select
-              value={settings.introVideoFit || 'cover'}
-              onChange={(e) => updateField('introVideoFit', e.target.value as 'cover' | 'contain')}
-              className={inputCls}
-            >
-              <option value="cover">ملء الشاشة (Cover)</option>
-              <option value="contain">إظهار كامل الإطار (Contain)</option>
-            </select>
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-zinc-400">تعتيم الخلفية</span>
+              <span className="font-mono-nums text-[#ff4d6d]">
+                {Math.round(Number(settings.introBgOverlayOpacity ?? 0.72) * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.2}
+              max={0.95}
+              step={0.05}
+              value={Number(settings.introBgOverlayOpacity ?? 0.72)}
+              onChange={(e) => updateField('introBgOverlayOpacity', Number(e.target.value))}
+              className="w-full accent-[#ff1f4b] h-10 cursor-pointer"
+            />
           </label>
 
           <label className="space-y-1.5 block">
-            <span className="text-xs font-medium text-zinc-400">مدة الانترو القصوى (مللي ثانية)</span>
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-zinc-400">شفافية الشعار</span>
+              <span className="font-mono-nums text-[#ff4d6d]">
+                {Math.round(Number(settings.introLogoOpacity ?? 1) * 100)}%
+              </span>
+            </div>
             <input
-              type="number"
-              min={1600}
-              max={12000}
-              step={200}
-              value={settings.introDurationMs}
-              onChange={(e) => updateField('introDurationMs', Number(e.target.value) || 2600)}
-              className={`${inputCls} tabular-nums`}
+              type="range"
+              min={0.25}
+              max={1}
+              step={0.05}
+              value={Number(settings.introLogoOpacity ?? 1)}
+              onChange={(e) => updateField('introLogoOpacity', Number(e.target.value))}
+              className="w-full accent-[#ff1f4b] h-10 cursor-pointer"
             />
           </label>
 
@@ -620,12 +641,43 @@ export function AppearanceTab({
             </div>
             <input
               type="range"
-              min={0.75}
-              max={1.35}
+              min={0.65}
+              max={1.45}
               step={0.05}
               value={settings.introLogoScale || 1}
               onChange={(e) => updateField('introLogoScale', Number(e.target.value))}
               className="w-full accent-[#ff1f4b] h-10 cursor-pointer"
+            />
+          </label>
+
+          <label className="space-y-1.5 block">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-zinc-400">سطوع الفيديو</span>
+              <span className="font-mono-nums text-[#ff4d6d]">
+                {Math.round(Number(settings.introVideoOpacity ?? 0.85) * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.15}
+              max={1}
+              step={0.05}
+              value={Number(settings.introVideoOpacity ?? 0.85)}
+              onChange={(e) => updateField('introVideoOpacity', Number(e.target.value))}
+              className="w-full accent-[#ff1f4b] h-10 cursor-pointer"
+            />
+          </label>
+
+          <label className="space-y-1.5 block">
+            <span className="text-xs font-medium text-zinc-400">مدة الانترو (مللي ثانية)</span>
+            <input
+              type="number"
+              min={1600}
+              max={12000}
+              step={200}
+              value={settings.introDurationMs}
+              onChange={(e) => updateField('introDurationMs', Number(e.target.value) || 3200)}
+              className={`${inputCls} tabular-nums`}
             />
           </label>
 
@@ -648,9 +700,50 @@ export function AppearanceTab({
             </select>
           </label>
 
-          {/* Glow Color Presets */}
           <div className="space-y-1.5 md:col-span-2">
-            <span className="text-xs font-medium text-zinc-400 block">لون إضاءة الانترو</span>
+            <span className="text-xs font-medium text-zinc-400 block">
+              صورة / أيقونة شعار الانترو
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={settings.introLogoUrl || ''}
+                onChange={(e) => updateField('introLogoUrl', e.target.value)}
+                placeholder="اتركه فارغاً لاستخدام شعار MEMI.VIP الشفاف"
+                className={`${inputCls} font-mono text-xs flex-1 min-w-[180px]`}
+              />
+              <label className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg bg-[#ff1f4b] hover:bg-[#ff3b61] text-white text-xs font-bold cursor-pointer transition-colors whitespace-nowrap">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{uploadingIntroLogo ? 'جارٍ الرفع...' : 'رفع شعار'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/webp,image/jpeg,image/gif"
+                  className="hidden"
+                  disabled={uploadingIntroLogo}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleIntroLogoUpload(file);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const pLogo = settings.playerLogoUrl || DEFAULT_PLAYER_LOGO_URL;
+                  onChange({...settings, introLogoUrl: pLogo});
+                  onNotify('ok', 'تم نسخ شعار المشغل للانترو — اضغط حفظ الانترو');
+                }}
+                className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs font-semibold text-zinc-200 cursor-pointer whitespace-nowrap"
+              >
+                <span>نسخ من المشغل</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 md:col-span-2">
+            <span className="text-xs font-medium text-zinc-400 block">لون الإضاءة والتوهج</span>
             <div className="flex flex-wrap items-center gap-2">
               {INTRO_GLOW_PRESETS.map((c) => {
                 const selected =
@@ -663,7 +756,7 @@ export function AppearanceTab({
                     className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
                       selected
                         ? 'border-white text-white bg-white/10'
-                        : 'border-white/10 text-zinc-400 bg-[#0c0508] hover:border-white/25'
+                        : 'border-white/10 text-zinc-400 bg-[#080406] hover:border-white/25'
                     }`}
                   >
                     <span className="w-3 h-3 rounded-full" style={{backgroundColor: c.hex}} />
@@ -680,23 +773,179 @@ export function AppearanceTab({
               />
             </div>
           </div>
+        </div>
+
+        {/* Custom Words & Real Professional Text Effects Studio */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 rounded-xl bg-[#0c0508] border border-white/[0.06] p-4">
+          <div className="lg:col-span-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+            <h3 className="text-xs font-bold text-white">الكلمات والنصوص داخل الانترو + مؤثرات نصية احترافية</h3>
+            <span className="text-[11px] text-zinc-400">{INTRO_TEXT_EFFECTS.length} مؤثر نصي حقيقي متاح</span>
+          </div>
 
           <label className="space-y-1.5 block md:col-span-2">
-            <span className="text-xs font-medium text-zinc-400">النص الترحيبي داخل الانترو (اختياري)</span>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-zinc-400">العنوان الرئيسي داخل الانترو (اختياري)</span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.introShowTitle)}
+                  onChange={(e) => updateField('introShowTitle', e.target.checked)}
+                  className="accent-[#ff1f4b] w-3.5 h-3.5"
+                />
+                <span>إظهار العنوان</span>
+              </label>
+            </div>
+            <input
+              type="text"
+              value={settings.introTitleText || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                onChange({
+                  ...settings,
+                  introTitleText: val,
+                  introShowTitle: val.trim() ? true : settings.introShowTitle,
+                });
+              }}
+              placeholder="مثال: أهلاً بك في عالم ميمي السينمائي"
+              className={inputCls}
+            />
+          </label>
+
+          <label className="space-y-1.5 block md:col-span-2">
+            <span className="text-xs font-medium text-zinc-400">مؤثر العنوان الرئيسي</span>
+            <select
+              value={settings.introTitleEffect || 'gold-shimmer'}
+              onChange={(e) => updateField('introTitleEffect', e.target.value)}
+              className={inputCls}
+            >
+              {INTRO_TEXT_EFFECTS.map((ef) => (
+                <option key={`t-${ef.id}`} value={ef.id}>
+                  {ef.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5 block md:col-span-2">
+            <span className="text-xs font-medium text-zinc-400">كلمات / عبارة ترحيبية إضافية داخل الانترو</span>
             <input
               type="text"
               value={settings.introSubtitle}
               onChange={(e) => updateField('introSubtitle', e.target.value)}
-              placeholder="اتركه فارغاً لمشهد سينمائي نقي بدون نص"
+              placeholder="مثال: أحدث المسلسلات والأفلام بجودة 4K بدون إعلانات"
               className={inputCls}
             />
+          </label>
+
+          <label className="space-y-1.5 block md:col-span-2">
+            <span className="text-xs font-medium text-zinc-400">مؤثر الكلمات / العبارة</span>
+            <select
+              value={settings.introTextEffect || 'word-cascade'}
+              onChange={(e) => updateField('introTextEffect', e.target.value)}
+              className={inputCls}
+            >
+              {INTRO_TEXT_EFFECTS.map((ef) => (
+                <option key={`s-${ef.id}`} value={ef.id}>
+                  {ef.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5 block md:col-span-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-zinc-400">كلمة / شريط علوي صغير فوق الشعار</span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.introShowRibbon)}
+                  onChange={(e) => updateField('introShowRibbon', e.target.checked)}
+                  className="accent-[#ff1f4b] w-3.5 h-3.5"
+                />
+                <span>إظهار الشريط</span>
+              </label>
+            </div>
+            <input
+              type="text"
+              value={settings.introRibbonText || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                onChange({
+                  ...settings,
+                  introRibbonText: val,
+                  introShowRibbon: val.trim() ? true : settings.introShowRibbon,
+                });
+              }}
+              placeholder="مثال: MEMI VIP · 4K CINEMA"
+              className={inputCls}
+            />
+          </label>
+
+          <label className="space-y-1.5 block">
+            <span className="text-xs font-medium text-zinc-400">حجم النصوص</span>
+            <select
+              value={settings.introTextSize || 'md'}
+              onChange={(e) => updateField('introTextSize', e.target.value as 'sm' | 'md' | 'lg')}
+              className={inputCls}
+            >
+              <option value="sm">ناعم (صغير)</option>
+              <option value="md">سينمائي (متوسط)</option>
+              <option value="lg">بارز (كبير)</option>
+            </select>
+          </label>
+
+          <div className="flex flex-col justify-end gap-2 pb-1">
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.introShowDivider)}
+                onChange={(e) => updateField('introShowDivider', e.target.checked)}
+                className="accent-[#ff1f4b] w-4 h-4"
+              />
+              <span>خط فاصل ضوئي متحرك</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.introShowFilmstrip)}
+                onChange={(e) => updateField('introShowFilmstrip', e.target.checked)}
+                className="accent-[#ff1f4b] w-4 h-4"
+              />
+              <span>إطار شريط سينمائي 35mm</span>
+            </label>
+          </div>
+        </div>
+
+        {/* Full Video Upload & URL Controls */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <label className="space-y-1.5 block md:col-span-3">
+            <span className="text-xs font-medium text-zinc-400">رابط فيديو الانترو (MP4 / WebM / MOV)</span>
+            <input
+              type="text"
+              dir="ltr"
+              value={settings.introVideoUrl || ''}
+              onChange={(e) => updateField('introVideoUrl', e.target.value)}
+              placeholder="/assets/mimi-intro-drama.mp4"
+              className={`${inputCls} font-mono text-xs`}
+            />
+          </label>
+          <label className="space-y-1.5 block">
+            <span className="text-xs font-medium text-zinc-400">طريقة عرض الفيديو</span>
+            <select
+              value={settings.introVideoFit || 'cover'}
+              onChange={(e) => updateField('introVideoFit', e.target.value as 'cover' | 'contain')}
+              className={inputCls}
+            >
+              <option value="cover">ملء الشاشة (Cover)</option>
+              <option value="contain">كامل الإطار (Contain)</option>
+            </select>
           </label>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <label className="inline-flex items-center gap-2 h-10 px-4 rounded-lg bg-[#ff1f4b] hover:bg-[#ff3b61] text-xs font-bold text-white cursor-pointer transition-colors shadow-[0_8px_22px_-8px_rgba(255,31,75,0.75)]">
             <Upload className="w-3.5 h-3.5" />
-            <span>{uploadingVideo ? 'جارٍ الرفع والتفعيل...' : 'رفع فيديو انترو تلقائي (MP4/WebM/MOV)'}</span>
+            <span>{uploadingVideo ? 'جارٍ الرفع والتفعيل...' : 'رفع فيديو انترو (MP4/WebM/MOV)'}</span>
             <input
               type="file"
               accept="video/mp4,video/webm,video/quicktime"
@@ -753,7 +1002,7 @@ export function AppearanceTab({
               onChange={(e) => updateField('introVideoMuted', e.target.checked)}
               className="accent-[#ff1f4b] w-4 h-4"
             />
-            <span>كتم الصوت تلقائياً</span>
+            <span>كتم الصوت</span>
           </label>
           <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
             <input
@@ -801,15 +1050,24 @@ export function AppearanceTab({
           onClick={() => setShowIntroPreview(false)}
         >
           <div
-            className="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden border border-white/15 bg-[#040203] shadow-2xl"
+            className="relative w-full max-w-4xl aspect-video rounded-2xl overflow-hidden border border-white/15 bg-[#040203] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <CinematicIntro
+              key={`modal-${introPreviewKey}`}
               settings={settings}
               posters={previewPosters}
               previewMode
               onComplete={() => setShowIntroPreview(false)}
             />
+            <button
+              type="button"
+              onClick={() => setIntroPreviewKey((k) => k + 1)}
+              className="absolute top-3 right-3 z-30 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-bold text-white cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#ff4d6d]" />
+              <span>إعادة التشغيل</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowIntroPreview(false)}

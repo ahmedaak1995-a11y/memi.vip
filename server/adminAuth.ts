@@ -37,16 +37,33 @@ function getSessionSecret(): string {
   return generated;
 }
 
+const DEFAULT_ADMIN_SEED: StoredAdminCredential = {
+  username: 'memi',
+  salt: '28c39f6d80377317709a28b2d3d793a0',
+  hash: '3a1ad6f4e469c15b7e98acf2a802e8c04614795bcc6b30455bbead67725c932524603def6264866d0e952544b025516d16bb8e6fbdd9331d9364a541945232d5',
+  updatedAt: 0,
+};
+
 function readStoredCredential(): StoredAdminCredential | null {
   try {
-    if (!fs.existsSync(AUTH_FILE)) return null;
+    if (!fs.existsSync(AUTH_FILE)) {
+      ensureDataDir();
+      const seeded: StoredAdminCredential = {
+        ...DEFAULT_ADMIN_SEED,
+        updatedAt: Date.now(),
+      };
+      const tmpPath = `${AUTH_FILE}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(seeded, null, 2), {encoding: 'utf8', mode: 0o600});
+      fs.renameSync(tmpPath, AUTH_FILE);
+      return seeded;
+    }
     const raw = fs.readFileSync(AUTH_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoredAdminCredential>;
     if (parsed.username && parsed.salt && parsed.hash) {
       const lower = parsed.username.trim().toLowerCase();
       if (lower === 'eileen' || lower === 'eilin') {
         const migrated: StoredAdminCredential = {
-          username: 'mimi',
+          username: 'memi',
           salt: parsed.salt,
           hash: parsed.hash,
           updatedAt: Date.now(),

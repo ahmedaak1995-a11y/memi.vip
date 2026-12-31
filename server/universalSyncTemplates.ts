@@ -39,7 +39,7 @@ export function buildUniversalSyncConfigJson(ctx: UniversalSyncContext): string 
     auth: {
       required: true,
       header: 'X-API-Key',
-      keyHint: ctx.apiKeyHint || 'mimi2027 (or configured permanent key from /mimi)',
+      keyHint: ctx.apiKeyHint || 'memi2027 (or configured permanent key from /memi)',
       supportsBearerFallback: true,
     },
     endpoints: {
@@ -131,7 +131,7 @@ export function buildUniversalSyncKotlin(ctx: UniversalSyncContext): string {
 //  - Revision & ETag conditional sync so devices never re-download unchanged content
 //  - Real-time SSE listener (/api/android/live) with automatic exponential backoff reconnect
 //  - Background periodic WorkManager worker (survives app close & device reboot)
-//  - Live intro/poster/logo sync directly from the Admin Dashboard (/mimi)
+//  - Live intro/poster/logo sync directly from the Admin Dashboard (/memi)
 
 package ${ctx.packageName}.sync
 
@@ -173,7 +173,7 @@ object MimiUniversalSync {
     private const val PERIODIC_WORK_NAME = "mimi_permanent_sync_worker"
 
     const val DEFAULT_ORIGIN = "${cleanOrigin}"
-    const val DEFAULT_API_KEY = "mimi2027"
+    const val DEFAULT_API_KEY = "memi2027"
     const val AUTH_HEADER = "X-API-Key"
 
     data class SyncPayload(
@@ -420,7 +420,7 @@ object MimiUniversalSync {
 
     /**
      * Permanent Server-Sent Events listener with automatic backoff reconnect.
-     * Immediately triggers content & intro refresh when /mimi or crawlers push updates.
+     * Immediately triggers content & intro refresh when /memi or crawlers push updates.
      */
     fun startRealtimeSse() {
         if (!sseRunning.compareAndSet(false, true)) return
@@ -571,7 +571,7 @@ export function buildUniversalSyncTypeScript(ctx: UniversalSyncContext): string 
   return `/**
  * MimiUniversalSync.ts — Unified Content Delivery & Permanent Auto-Sync (Mobile / React Native / Web / Smart TV)
  * Origin: ${cleanOrigin}
- * Auth Header: X-API-Key: mimi2027 (or your configured secret from /mimi)
+ * Auth Header: X-API-Key: memi2027 (or your configured secret from /memi)
  */
 
 export interface MimiIntroConfig {
@@ -603,7 +603,7 @@ export class MimiUniversalSyncClient {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<(snap: MimiSyncSnapshot) => void>();
 
-  constructor(origin = '${cleanOrigin}', apiKey = 'mimi2027') {
+  constructor(origin = '${cleanOrigin}', apiKey = 'memi2027') {
     this.origin = origin.replace(/\\/+$/, '');
     this.apiKey = apiKey;
   }

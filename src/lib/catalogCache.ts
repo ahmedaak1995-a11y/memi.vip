@@ -183,6 +183,14 @@ export function normalizeSiteSettings(
     introVideoUrl:
       (incoming.introVideoUrl ?? fallback.introVideoUrl ?? DEFAULT_INTRO_VIDEO_URL).trim() ||
       DEFAULT_INTRO_VIDEO_URL,
+    introTitleText:
+      typeof incoming.introTitleText === 'string'
+        ? incoming.introTitleText
+        : (fallback.introTitleText ?? ''),
+    introShowTitle:
+      typeof incoming.introShowTitle === 'boolean'
+        ? incoming.introShowTitle
+        : (fallback.introShowTitle ?? false),
     introSubtitle:
       typeof incoming.introSubtitle === 'string'
         ? incoming.introSubtitle.trim()

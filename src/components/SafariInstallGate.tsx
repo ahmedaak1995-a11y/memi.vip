@@ -58,7 +58,7 @@ export function SafariInstallGate({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (window.location.pathname.startsWith('/admin')) return;
+    if (window.location.pathname.startsWith('/memi')) return;
 
     const params = new URLSearchParams(window.location.search);
     const forcePreview = params.get('install') === '1' || params.get('safari-install') === '1';

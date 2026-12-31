@@ -363,7 +363,7 @@ export function createAndroidBridgeRouter(deps: AndroidBridgeDeps): Router {
               silentSyncIntervalMinutes: bridge.silentSyncIntervalMinutes,
               authRequired: true,
               authHeader: 'X-API-Key',
-              permanentKeyNote: 'Use X-API-Key: mimi2027 (or your configured secret from /mimi).',
+              permanentKeyNote: 'Use X-API-Key: memi2027 (or your configured secret from /memi).',
               media3: {
                 version: '1.11.2',
                 docsUrl: 'https://developer.android.com/media/media3',

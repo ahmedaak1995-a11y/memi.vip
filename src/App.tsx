@@ -277,7 +277,7 @@ const DEFAULT_SITE_SETTINGS: SiteSettings = {
 
 function isMimiAdminPath(): boolean {
   if (typeof window === 'undefined') return false;
-  return window.location.pathname.replace(/\/+$/, '') === '/mimi';
+  return window.location.pathname.replace(/\/+$/, '') === '/memi';
 }
 
 function decodeBase64UrlClient(input: string): string {
@@ -333,7 +333,10 @@ export default function App() {
   });
   const [introDone, setIntroDone] = useState<boolean>(() => {
     if (isMimiAdminPath() || Boolean(getEmbedTargetFromQuery())) return true;
-    if (typeof window !== 'undefined') {
+    const cachedCfg = readCachedSiteConfig();
+    if (cachedCfg && cachedCfg.introEnabled === false) return true;
+    const oncePerSession = cachedCfg ? Boolean(cachedCfg.introOncePerSession) : true;
+    if (oncePerSession && typeof window !== 'undefined') {
       try {
         if (window.sessionStorage.getItem('mimi_intro_seen') === '1') return true;
       } catch {
@@ -1685,7 +1688,7 @@ export default function App() {
   const sc = siteSettings.siteControls;
   const shouldShowIntro = (() => {
     if (introDone || introPlayedOnceRef.current || !siteSettings.introEnabled) return false;
-    if (typeof window !== 'undefined') {
+    if (siteSettings.introOncePerSession && typeof window !== 'undefined') {
       try {
         if (window.sessionStorage.getItem('mimi_intro_seen') === '1') {
           introPlayedOnceRef.current = true;
@@ -1788,10 +1791,12 @@ export default function App() {
             .slice(0, 12)}
           onComplete={() => {
             introPlayedOnceRef.current = true;
-            try {
-              window.sessionStorage.setItem('mimi_intro_seen', '1');
-            } catch {
-              // Ignore storage issues
+            if (siteSettings.introOncePerSession) {
+              try {
+                window.sessionStorage.setItem('mimi_intro_seen', '1');
+              } catch {
+                // Ignore storage issues
+              }
             }
             setIntroDone(true);
             setSiteRevealActive(true);

@@ -37,8 +37,8 @@ export function renderSdkTemplate(
   const fileId = normalizeTemplateId(rawFileId);
   const baseUrl = `${origin}${apiVersionPath}`;
   const authNote = requiresApiKey
-    ? `Send permanent header: X-API-Key: mimi2027 (or your configured secret from /mimi)`
-    : `Send header: X-API-Key: mimi2027`;
+    ? `Send permanent header: X-API-Key: memi2027 (or your configured secret from /memi)`
+    : `Send header: X-API-Key: memi2027`;
 
   if (fileId === 'mimi-app-config.json') {
     const manifest = {

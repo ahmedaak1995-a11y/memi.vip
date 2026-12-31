@@ -177,6 +177,8 @@ export function CinemaPlayer({
   onProgress,
 }: CinemaPlayerProps) {
   const playerRef = useRef<MediaPlayerInstance | null>(null);
+  const playerWrapRef = useRef<HTMLDivElement | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
   const progressReportRef = useRef<number>(0);
   const hasRestoredTimeRef = useRef<boolean>(false);
   const isIos = useMemo(() => detectIosTouchDevice(), []);
@@ -190,7 +192,68 @@ export function CinemaPlayer({
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [controlsIdle, setControlsIdle] = useState(false);
   const triedFailoverKeysRef = useRef<Set<string>>(new Set());
+
+  const clearIdleTimer = useCallback(() => {
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHideControls = useCallback(
+    (playingOverride?: boolean) => {
+      clearIdleTimer();
+      const currentlyPlaying =
+        playingOverride !== undefined
+          ? playingOverride
+          : Boolean(playerRef.current && !playerRef.current.paused);
+      if (!currentlyPlaying) {
+        setControlsIdle(false);
+        return;
+      }
+      idleTimerRef.current = window.setTimeout(() => {
+        const wrap = playerWrapRef.current;
+        const menuOpen = Boolean(wrap?.querySelector('[data-open][role="menu"], [data-open][role="dialog"], .vds-menu-items[data-open]'));
+        if (menuOpen) {
+          scheduleHideControls(true);
+          return;
+        }
+        setControlsIdle(true);
+        try {
+          playerRef.current?.controls?.hide(0);
+        } catch {
+          // Ignore if player unmounted
+        }
+      }, 2000);
+    },
+    [clearIdleTimer],
+  );
+
+  const wakeControls = useCallback(() => {
+    setControlsIdle(false);
+    try {
+      playerRef.current?.controls?.show(0);
+    } catch {
+      // Ignore if player unmounted
+    }
+    scheduleHideControls();
+  }, [scheduleHideControls]);
+
+  useEffect(() => {
+    return () => clearIdleTimer();
+  }, [clearIdleTimer]);
+
+  useEffect(() => {
+    if (isPlaying) {
+      scheduleHideControls(true);
+    } else {
+      clearIdleTimer();
+      setControlsIdle(false);
+    }
+  }, [isPlaying, scheduleHideControls, clearIdleTimer]);
 
   // Install silent anti-popup playback shield once
   useEffect(() => {
@@ -483,7 +546,24 @@ export function CinemaPlayer({
     <div dir="rtl" className="w-full flex flex-col gap-3">
       {/* Main Vidstack Cinema Player Frame */}
       <div
-        className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#050406] ring-1 ring-white/10 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85)]"
+        ref={playerWrapRef}
+        data-mimi-idle={controlsIdle && isPlaying ? 'true' : 'false'}
+        onPointerMove={wakeControls}
+        onPointerDown={wakeControls}
+        onTouchStart={wakeControls}
+        onKeyDown={wakeControls}
+        onMouseLeave={() => {
+          if (isPlaying) {
+            clearIdleTimer();
+            setControlsIdle(true);
+            try {
+              playerRef.current?.controls?.hide(0);
+            } catch {
+              // ignore
+            }
+          }
+        }}
+        className="mimi-player-shell relative w-full aspect-video rounded-2xl overflow-hidden bg-[#050406] ring-1 ring-white/10 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85)]"
         style={
           {
             '--video-brand': '#ff2442',
@@ -505,8 +585,19 @@ export function CinemaPlayer({
             streamType="on-demand"
             load="eager"
             autoPlay={!isIos}
+            controlsDelay={2000}
+            hideControlsOnMouseLeave
             onProviderChange={handleProviderChange}
             onCanPlay={handleCanPlay}
+            onPlay={() => {
+              setIsPlaying(true);
+              scheduleHideControls(true);
+            }}
+            onPause={() => {
+              setIsPlaying(false);
+              setControlsIdle(false);
+              clearIdleTimer();
+            }}
             onTimeUpdate={handleTimeUpdate}
             onEnded={handleEnded}
             onError={handlePlaybackError}
