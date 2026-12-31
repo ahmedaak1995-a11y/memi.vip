@@ -1,0 +1,1960 @@
+import crypto from 'crypto';
+import express, {type Request, type Response, type Router} from 'express';
+import type {
+  AndroidBridgeSettings,
+  HomeCatalog,
+  MediaItem,
+  ResolvedStream,
+  SeriesDetail,
+  SiteSettings,
+  WatchDetail,
+} from '../src/types.ts';
+import type {PlatformUpdateEvent} from './adminStore.ts';
+import type {CatalogCategory} from './apiV1.ts';
+import {
+  buildUniversalSyncConfigJson,
+  buildUniversalSyncKotlin,
+  buildUniversalSyncTypeScript,
+} from './universalSyncTemplates.ts';
+import {
+  buildDeviceUiLayouts,
+  buildFullPlayerMedia3Config,
+  extractUpstreamReferer,
+} from './uiDesignSchema.ts';
+import {
+  buildAndroidAiStudioBlueprintMarkdown,
+  buildAndroidBuildManifestJson,
+} from './androidFullBuildBlueprint.ts';
+
+export interface AndroidBridgeDeps {
+  isAllowedUrl: (rawUrl: string) => boolean;
+  loadHomeCatalog: (bypassCache?: boolean) => Promise<HomeCatalog>;
+  loadCatalogPage: (category: CatalogCategory, page: number) => Promise<MediaItem[]>;
+  searchCatalog: (query: string) => Promise<MediaItem[]>;
+  loadSeriesDetail: (url: string) => Promise<SeriesDetail>;
+  loadWatchDetail: (url: string, bypassCache?: boolean) => Promise<WatchDetail>;
+  resolveUnifiedStreams: (url: string, bypassCache?: boolean) => Promise<ResolvedStream[]>;
+  getSiteSettings: () => SiteSettings;
+  getAndroidBridgeSettings: () => AndroidBridgeSettings;
+  verifyAndroidBridgeToken: (token: string) => boolean;
+  verifyPermanentApiKey: (token: string) => boolean;
+  onLiveClientChange?: (delta: 1 | -1) => void;
+  getPlatformRevision: () => number;
+  subscribePlatformUpdates: (listener: (ev: PlatformUpdateEvent) => void) => () => void;
+  findActorWorks?: (
+    name: string,
+    actorUrl?: string,
+  ) => Promise<{
+    name: string;
+    total: number;
+    seriesCount: number;
+    moviesCount: number;
+    works: MediaItem[];
+  }>;
+}
+
+const VALID_CATEGORIES = new Set<CatalogCategory>(['latest', 'series', 'movies', 'archive']);
+
+function sanitizeOrigin(req: Request): string {
+  const configuredAppUrl = (process.env.APP_URL || '').trim();
+  if (configuredAppUrl && configuredAppUrl !== 'MY_APP_URL') {
+    try {
+      const u = new URL(configuredAppUrl);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        return `${u.protocol}//${u.host}`;
+      }
+    } catch {
+      // Fallback
+    }
+  }
+  const rawHost = String(req.get('x-forwarded-host') || req.get('host') || 'localhost:3000')
+    .split(',')[0]
+    .trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : 'localhost:3000';
+  const rawProto = String(req.get('x-forwarded-proto') || req.protocol || 'http')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const isLocal = safeHost.startsWith('localhost') || safeHost.startsWith('127.0.0.1');
+  const safeProto = rawProto === 'https' || (!isLocal && rawProto !== 'http') ? 'https' : 'http';
+  return `${safeProto}://${safeHost}`;
+}
+
+function makeAbs(origin: string, maybeRel?: string): string | null {
+  if (!maybeRel) return null;
+  if (maybeRel.startsWith('http://') || maybeRel.startsWith('https://')) return maybeRel;
+  if (maybeRel.startsWith('/')) return `${origin}${maybeRel}`;
+  return `${origin}/${maybeRel}`;
+}
+
+function proxyImg(origin: string, abs: string | null): string | null {
+  if (!abs) return null;
+  if ((abs.startsWith('http://') || abs.startsWith('https://')) && !abs.startsWith(origin)) {
+    return `${origin}/api/image-proxy?url=${encodeURIComponent(abs)}`;
+  }
+  return abs;
+}
+
+function formatAndroidItem(item: MediaItem, origin: string) {
+  const absPoster = makeAbs(origin, item.poster);
+  const absWide = makeAbs(origin, item.widePoster) || absPoster;
+  return {
+    id: item.id,
+    title: item.title,
+    type: item.type,
+    poster: absPoster,
+    widePoster: absWide,
+    imageProxyUrl: proxyImg(origin, absPoster),
+    episodeNumber: item.episodeNumber || null,
+    badge: item.badge || null,
+    sourceName: item.sourceName || 'ميمي',
+    description: item.description || null,
+    detailEndpoint:
+      item.type === 'series'
+        ? `${origin}/api/android/series/${item.id}`
+        : `${origin}/api/android/stream-bundle/${item.id}`,
+    streamEndpoint:
+      item.type === 'series' ? null : `${origin}/api/android/stream-bundle/${item.id}`,
+    embedPlayerUrl:
+      item.type === 'series' ? null : `${origin}/?embed=1&id=${encodeURIComponent(item.id)}`,
+  };
+}
+
+function formatAndroidStream(stream: ResolvedStream, origin: string) {
+  const absUrl = makeAbs(origin, stream.url);
+  const absProxy = makeAbs(origin, stream.proxyUrl);
+  const absEmbed = makeAbs(origin, stream.embedUrl);
+  const isDirect = stream.mode === 'hls' || stream.mode === 'mp4';
+  const playbackUrl =
+    stream.mode === 'hls'
+      ? (stream.preferProxy && absProxy ? absProxy : absUrl) || absProxy || absEmbed
+      : absUrl || absProxy || absEmbed;
+
+  const upstreamReferer = isDirect ? extractUpstreamReferer(stream, origin) : '';
+
+  return {
+    server: stream.name,
+    label: stream.label || stream.name,
+    mode: stream.mode,
+    quality: stream.quality || (stream.mode === 'hls' ? 'Multi-HD HLS' : 'HD'),
+    isAdFree: stream.isAdFree ?? true,
+    isDirectPlayable: isDirect,
+    requiresWebView: stream.mode === 'iframe',
+    playbackUrl,
+    directUrl: stream.mode === 'hls' || stream.mode === 'iframe' ? absUrl : null,
+    proxyUrl: absProxy || (stream.mode === 'mp4' ? absUrl : null),
+    embedUrl: absEmbed || null,
+    headers: isDirect
+      ? {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 14; TV) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+          Referer: upstreamReferer || `${origin}/`,
+        }
+      : null,
+  };
+}
+
+function safeEqualKey(provided: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function createAndroidBridgeRouter(deps: AndroidBridgeDeps): Router {
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    const bridge = deps.getAndroidBridgeSettings();
+    const reqOrigin = req.get('origin');
+    const hostOrigin = sanitizeOrigin(req);
+
+    res.setHeader('X-Mimi-Android-Bridge', '5.1');
+    res.setHeader('X-Mimi-Auth-Mode', 'permanent-x-api-key');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    // Only reflect same-origin when key-based auth is active (never wildcard on authenticated routes)
+    if (reqOrigin && reqOrigin === hostOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Accept, X-API-Key, X-Android-Key, Authorization, If-None-Match',
+    );
+
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return res.status(405).json({ok: false, error: 'GET only'});
+    }
+    if (!bridge.enabled) {
+      return res.status(503).json({
+        ok: false,
+        error: 'تم إيقاف خادم المزامنة الصامت لتطبيق الأندرويد مؤقتاً من لوحة التحكم',
+      });
+    }
+    next();
+  });
+
+  // Public bridge ping / status (safe metadata only)
+  router.get('/status', (req, res) => {
+    const origin = sanitizeOrigin(req);
+    const bridge = deps.getAndroidBridgeSettings();
+      res.json({
+        ok: true,
+        enabled: bridge.enabled,
+        packageName: bridge.packageName,
+        revision: deps.getPlatformRevision(),
+        silentSyncIntervalMinutes: bridge.silentSyncIntervalMinutes,
+        requireToken: true,
+        authHeader: 'X-API-Key',
+        permanentKeyActive: true,
+        media3: {
+          version: '1.11.2',
+          engine: 'androidx.media3.exoplayer',
+          jsBridgeName: 'MimiMedia3Bridge',
+          hls: true,
+          dash: true,
+          mp4: true,
+          mediaSession: true,
+          leanbackTv: true,
+          fullDpadRemote: true,
+        },
+        endpoints: {
+          manifest: `${origin}/api/android/manifest`,
+          silentSync: `${origin}/api/android/silent-sync`,
+          liveSse: `${origin}/api/android/live`,
+          streamBundle: `${origin}/api/android/stream-bundle/{id}`,
+          series: `${origin}/api/android/series/{id}`,
+          sdkMedia3Player: `${origin}/api/android/sdk/MimiMedia3PlayerActivity.kt`,
+          sdkTvHost: `${origin}/api/android/sdk/MimiTvMainActivity.kt`,
+          sdkGradleDeps: `${origin}/api/android/sdk/build-media3-deps.gradle.kts`,
+          sdkManifestTv: `${origin}/api/android/sdk/AndroidManifest-TV-snippet.xml`,
+          universalSyncKotlin: `${origin}/api/android/sdk/MimiUniversalSync.kt`,
+          universalSyncConfigJson: `${origin}/api/android/sdk/mimi-universal-sync-config.json`,
+          universalSyncTypeScript: `${origin}/api/android/sdk/MimiUniversalSync.ts`,
+        },
+      });
+    });
+
+    // Downloadable Android project files (also accessible inside /mimi)
+    router.get('/sdk/:file', (req, res) => {
+      const origin = sanitizeOrigin(req);
+      const rawFile = String(req.params.file || '').trim();
+      const legacyMap: Record<string, string> = {
+        'eilin-android-config.json': 'mimi-android-config.json',
+        'EilinSilentSyncWorker.kt': 'MimiSilentSyncWorker.kt',
+        'EilinMedia3PlayerActivity.kt': 'MimiMedia3PlayerActivity.kt',
+        'EilinTvMainActivity.kt': 'MimiTvMainActivity.kt',
+      };
+      const file = legacyMap[rawFile] || rawFile;
+      const bridge = deps.getAndroidBridgeSettings();
+      const settings = deps.getSiteSettings();
+      const universalCtx = {
+        origin,
+        packageName: bridge.packageName || 'tv.mimi.app',
+        siteName: settings.siteName || 'ميمي',
+        silentSyncIntervalMinutes: bridge.silentSyncIntervalMinutes || 15,
+        introBackdropUrl: makeAbs(origin, settings.introBackdropUrl) || `${origin}/assets/splash-backdrop-4k.jpg`,
+        introLogoUrl:
+          makeAbs(origin, settings.introLogoUrl) ||
+          `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+        introDurationMs: settings.introDurationMs || 3200,
+        introLogoScale: settings.introLogoScale ?? 1,
+        introLogoOpacity: settings.introLogoOpacity ?? 1,
+        introBgOverlayOpacity: settings.introBgOverlayOpacity ?? 0.8,
+        introLogoEffect: settings.introLogoEffect || 'clean-fade-settle',
+        introEnabled: settings.introEnabled ?? true,
+        introShowSkipButton: settings.introShowSkipButton ?? false,
+        introMode: settings.introMode === 'video' ? ('video' as const) : ('poster' as const),
+        introVideoUrl: makeAbs(origin, settings.introVideoUrl) || `${origin}/assets/mimi-intro-drama.mp4`,
+        introVideoFit: settings.introVideoFit === 'contain' ? ('contain' as const) : ('cover' as const),
+        introVideoMuted: settings.introVideoMuted ?? true,
+        introVideoOverlayLogo: settings.introVideoOverlayLogo ?? false,
+      };
+
+      if (file === 'MIMI_ANDROID_AI_STUDIO_BLUEPRINT.md') {
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (req.query.download === '1') {
+          res.setHeader(
+            'Content-Disposition',
+            'attachment; filename="MIMI_ANDROID_AI_STUDIO_BLUEPRINT.md"',
+          );
+        }
+        return res.send(
+          buildAndroidAiStudioBlueprintMarkdown({
+            origin,
+            packageName: bridge.packageName || 'tv.mimi.app',
+            settings,
+            bridge,
+            revision: deps.getPlatformRevision(),
+          }),
+        );
+      }
+
+      if (file === 'mimi-android-build-manifest.json') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (req.query.download === '1') {
+          res.setHeader(
+            'Content-Disposition',
+            'attachment; filename="mimi-android-build-manifest.json"',
+          );
+        }
+        return res.send(
+          buildAndroidBuildManifestJson({
+            origin,
+            packageName: bridge.packageName || 'tv.mimi.app',
+            settings,
+            bridge,
+            revision: deps.getPlatformRevision(),
+          }),
+        );
+      }
+
+      if (file === 'mimi-universal-sync-config.json') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (req.query.download === '1') {
+          res.setHeader(
+            'Content-Disposition',
+            'attachment; filename="mimi-universal-sync-config.json"',
+          );
+        }
+        return res.send(buildUniversalSyncConfigJson(universalCtx));
+      }
+
+      if (file === 'MimiUniversalSync.kt') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        if (req.query.download === '1') {
+          res.setHeader('Content-Disposition', 'attachment; filename="MimiUniversalSync.kt"');
+        }
+        return res.send(buildUniversalSyncKotlin(universalCtx));
+      }
+
+      if (file === 'MimiUniversalSync.ts') {
+        res.setHeader('Content-Type', 'text/typescript; charset=utf-8');
+        if (req.query.download === '1') {
+          res.setHeader('Content-Disposition', 'attachment; filename="MimiUniversalSync.ts"');
+        }
+        return res.send(buildUniversalSyncTypeScript(universalCtx));
+      }
+
+      if (file === 'mimi-android-config.json') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (req.query.download === '1') {
+          res.setHeader('Content-Disposition', 'attachment; filename="mimi-android-config.json"');
+        }
+        return res.send(
+          JSON.stringify(
+            {
+              packageName: bridge.packageName,
+              siteName: settings.siteName || 'ميمي',
+              apiVersion: '5.0.0',
+              baseUrl: `${origin}/api/android/`,
+              apiV5BaseUrl: `${origin}/api/v5/`,
+              apiV4BaseUrl: `${origin}/api/v4/`,
+              apiV3BaseUrl: `${origin}/api/v3/`,
+              apiV2BaseUrl: `${origin}/api/v2/`,
+              silentSyncUrl: `${origin}/api/android/silent-sync`,
+              liveSseUrl: `${origin}/api/android/live`,
+              manifestUrl: `${origin}/api/android/manifest`,
+              embedPlayerTemplate: `${origin}/?embed=1&id={id}`,
+              silentSyncIntervalMinutes: bridge.silentSyncIntervalMinutes,
+              authRequired: true,
+              authHeader: 'X-API-Key',
+              permanentKeyNote: 'Use X-API-Key: mimi2027 (or your configured secret from /mimi).',
+              media3: {
+                version: '1.11.2',
+                docsUrl: 'https://developer.android.com/media/media3',
+                jsBridgeName: 'MimiMedia3Bridge',
+                supportsAndroidTv: true,
+                supportsGoogleTv: true,
+                supportsTvBoxRemote: true,
+                supportsHls: true,
+                supportsDash: true,
+                supportsMp4: true,
+                supportsMediaSession: true,
+                supportsAdaptiveBitrate: true,
+                seekStepSeconds: 10,
+                recommendedLoadControl: {
+                  minBufferMs: 12000,
+                  maxBufferMs: 45000,
+                  bufferForPlaybackMs: 1500,
+                  bufferForPlaybackAfterRebufferMs: 3200,
+                },
+                sdkFiles: {
+                  media3PlayerActivity: `${origin}/api/android/sdk/MimiMedia3PlayerActivity.kt?download=1`,
+                  tvMainActivity: `${origin}/api/android/sdk/MimiTvMainActivity.kt?download=1`,
+                  gradleDeps: `${origin}/api/android/sdk/build-media3-deps.gradle.kts?download=1`,
+                  manifestSnippet: `${origin}/api/android/sdk/AndroidManifest-TV-snippet.xml?download=1`,
+                  silentSyncWorker: `${origin}/api/android/sdk/MimiSilentSyncWorker.kt?download=1`,
+                },
+              },
+              assets: {
+                logoUrl: `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+                horizontalLogoUrl: `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+                watermarkLogoUrl: `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+                iconUrl: `${origin}/assets/mimi-icon-192.png`,
+                icon512Url: `${origin}/assets/mimi-icon-512.png`,
+                splashBackdropUrl: `${origin}/assets/splash-backdrop-4k.jpg`,
+              },
+            },
+            null,
+            2,
+          ),
+        );
+      }
+
+    if (file === 'MimiSilentSyncWorker.kt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', 'attachment; filename="MimiSilentSyncWorker.kt"');
+      }
+      return res.send(`// Mimi Internal Silent Sync Worker & Live Bridge for Android / Android TV
+// Package: ${bridge.packageName}
+// Base URL: ${origin}/api/android/
+
+package ${bridge.packageName}.sync
+
+import android.content.Context
+import android.util.Log
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+
+class MimiSilentSyncWorker(
+    appContext: Context,
+    workerParams: WorkerParameters
+) : CoroutineWorker(appContext, workerParams) {
+
+    override suspend fun doWork(): Result {
+        val prefs = applicationContext.getSharedPreferences("mimi_silent_cache", Context.MODE_PRIVATE)
+        val lastRev = prefs.getLong("revision", 0L)
+        val androidKey = prefs.getString("android_bridge_key", null)
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+
+        val url = "${origin}/api/android/silent-sync?since=\$lastRev"
+        val reqBuilder = Request.Builder().url(url).header("Accept", "application/json")
+        if (!androidKey.isNullOrBlank()) {
+            reqBuilder.header("X-API-Key", androidKey)
+        }
+
+        return try {
+            client.newCall(reqBuilder.build()).execute().use { res ->
+                if (!res.isSuccessful) return Result.retry()
+                val bodyStr = res.body?.string() ?: return Result.success()
+                val json = JSONObject(bodyStr)
+                if (json.optBoolean("ok") && json.optBoolean("changed")) {
+                    val newRev = json.optLong("revision", lastRev)
+                    prefs.edit()
+                        .putLong("revision", newRev)
+                        .putString("catalog_snapshot_json", bodyStr)
+                        .putLong("synced_at", System.currentTimeMillis())
+                        .apply()
+                }
+            }
+            Result.success()
+        } catch (e: Exception) {
+            Log.w("MimiSilentSync", "Silent retry scheduled", e)
+            Result.retry()
+        }
+    }
+
+    companion object {
+        private const val WORK_NAME = "mimi_silent_background_sync"
+
+        fun schedule(context: Context, intervalMinutes: Long = ${Math.max(15, bridge.silentSyncIntervalMinutes)}) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = PeriodicWorkRequestBuilder<MimiSilentSyncWorker>(
+                intervalMinutes.coerceAtLeast(15L),
+                TimeUnit.MINUTES
+            ).setConstraints(constraints).build()
+
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                req
+            )
+        }
+
+        /**
+         * Opens a persistent real-time SSE stream to receive instant push updates
+         * whenever new episodes, movies, sources, or settings change on Mimi.
+         */
+        fun startRealtimeListener(
+            permanentApiKey: String,
+            onSyncEvent: (revision: Long, reason: String) -> Unit
+        ): okhttp3.Call {
+            val sseClient = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+
+            val request = Request.Builder()
+                .url("${origin}/api/android/live")
+                .header("Accept", "text/event-stream")
+                .header("X-API-Key", permanentApiKey)
+                .build()
+
+            val call = sseClient.newCall(request)
+            Thread {
+                try {
+                    call.execute().use { response ->
+                        val source = response.body?.source() ?: return@use
+                        var currentEvent = ""
+                        while (!source.exhausted()) {
+                            val line = source.readUtf8Line() ?: break
+                            if (line.startsWith("event:")) {
+                                currentEvent = line.removePrefix("event:").trim()
+                            } else if (line.startsWith("data:") && (currentEvent == "sync" || currentEvent == "ready")) {
+                                val data = line.removePrefix("data:").trim()
+                                try {
+                                    val obj = JSONObject(data)
+                                    val rev = obj.optLong("revision", 0L)
+                                    val reason = obj.optString("reason", currentEvent)
+                                    onSyncEvent(rev, reason)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Caller can reconnect on backoff
+                }
+            }.start()
+            return call
+        }
+    }
+}
+`);
+    }
+
+    if (file === 'MimiMedia3PlayerActivity.kt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', 'attachment; filename="MimiMedia3PlayerActivity.kt"');
+      }
+      return res.send(`// Mimi Native Android TV / TV Box Player powered by Jetpack Media3 1.11.2
+// Docs: https://developer.android.com/media/media3
+// Package: ${bridge.packageName}.player
+// Features: ExoPlayer + HLS/DASH/MP4 + OkHttpDataSource + MediaSession + Full D-Pad/Remote Control + Watermark + Silent Failover
+
+package ${bridge.packageName}.player
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.session.MediaSession
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.ui.PlayerView
+import java.util.concurrent.TimeUnit
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
+
+@OptIn(UnstableApi::class)
+class MimiMedia3PlayerActivity : AppCompatActivity() {
+
+    private var player: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+    private lateinit var playerView: PlayerView
+    private lateinit var hudBadge: TextView
+    private lateinit var watermarkBadge: TextView
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val streamsList = mutableListOf<JSONObject>()
+    private var currentStreamIdx = 0
+    private var itemId: String = ""
+    private var mediaTitle: String = "ميمي"
+    private var posterUrl: String = ""
+    private var resumeSeconds: Long = 0L
+    private var autoPlayNext: Boolean = true
+    private var hasNextEpisode: Boolean = false
+    private var playbackSpeed: Float = 1.0f
+    private var aspectMode: String = "contain"
+    private var volumeLevel: Float = 1.0f
+    private var muted: Boolean = false
+    private var showWatermark: Boolean = true
+    private var watermarkCorner: String = "top-right"
+    private var watermarkOpacity: Float = 0.9f
+    private var watermarkFreeMode: Boolean = false
+    private var watermarkXPct: Float = 94f
+    private var watermarkYPct: Float = 6f
+    private var watermarkScalePct: Float = 7.5f
+    private var watermarkRotation: Float = 0f
+    private var watermarkLabel: String = "MIMI"
+    private var allowedJoiningMs: Long = 4000L
+    private var minBufferMs: Int = 12_000
+    private var maxBufferMs: Int = 45_000
+    private var bufferForPlaybackMs: Int = 1_500
+    private var bufferAfterRebufferMs: Int = 3_200
+    private var enableTunneling: Boolean = false
+    private var decoderFallback: Boolean = true
+    private var autoAvResync: Boolean = true
+    private var activeHeaders: Map<String, String> = emptyMap()
+    private var seekAccumSeconds: Long = 0L
+    private var seekAccumDir: Int = 0
+    private var lastSeekTs: Long = 0L
+    private var lastResyncTs: Long = 0L
+
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            player?.let { p ->
+                if (p.isPlaying || p.playbackState == Player.STATE_READY) {
+                    val curSec = (p.currentPosition / 1000L).coerceAtLeast(0L)
+                    val durSec = (p.duration / 1000L).coerceAtLeast(0L)
+                    MimiTvMainActivity.emitMedia3Progress(itemId, curSec, durSec, false)
+                }
+            }
+            mainHandler.postDelayed(this, 5000L)
+        }
+    }
+
+    private val hideHudRunnable = Runnable {
+        hudBadge.visibility = View.GONE
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        activePlayerInstance = this
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemBars()
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        playerView = PlayerView(this).apply {
+            useController = true
+            controllerShowTimeoutMs = 4500
+            controllerHideOnTouch = true
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            setShowNextButton(true)
+            setShowFastForwardButton(true)
+            setShowRewindButton(true)
+            setShowSubtitleButton(true)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        root.addView(
+            playerView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        watermarkBadge = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setBackgroundColor(Color.parseColor("#B8050304"))
+            setPadding(22, 10, 22, 10)
+            visibility = View.GONE
+        }
+        root.addView(
+            watermarkBadge,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                setMargins(28, 22, 28, 22)
+            }
+        )
+
+        hudBadge = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            setBackgroundColor(Color.parseColor("#CC0A0406"))
+            setPadding(36, 18, 36, 18)
+            visibility = View.GONE
+            gravity = Gravity.CENTER
+        }
+        root.addView(
+            hudBadge,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+
+        setContentView(root)
+        applyPayloadAndStart(intent)
+    }
+
+    override fun onNewIntent(newIntent: Intent) {
+        super.onNewIntent(newIntent)
+        setIntent(newIntent)
+        // Strictly release previous player before creating a new one so two videos NEVER overlap
+        releasePlayerSafely()
+        applyPayloadAndStart(newIntent)
+    }
+
+    private fun applyPayloadAndStart(srcIntent: Intent) {
+        val rawPayload = srcIntent.getStringExtra(EXTRA_PAYLOAD_JSON) ?: "{}"
+        val payload = try { JSONObject(rawPayload) } catch (_: Exception) { JSONObject() }
+        itemId = payload.optString("id", "")
+        mediaTitle = payload.optString("title", "ميمي")
+        posterUrl = payload.optString("poster", "")
+        resumeSeconds = payload.optLong("resumeSeconds", 0L)
+        autoPlayNext = payload.optBoolean("autoPlayNext", true)
+        hasNextEpisode = payload.optBoolean("hasNextEpisode", false)
+
+        val pCfg = payload.optJSONObject("playerConfig")
+        if (pCfg != null) {
+            playbackSpeed = pCfg.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.5f)
+            aspectMode = pCfg.optString("aspectMode", "contain")
+            volumeLevel = pCfg.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
+            muted = pCfg.optBoolean("muted", false)
+            showWatermark = pCfg.optBoolean("showWatermark", true)
+            watermarkCorner = pCfg.optString("watermarkPosition", payload.optString("watermarkPosition", "top-right"))
+            watermarkOpacity = pCfg.optDouble("logoOpacity", 0.9).toFloat().coerceIn(0.15f, 1f)
+            watermarkFreeMode = pCfg.optBoolean("logoFreeMode", false)
+            watermarkXPct = pCfg.optDouble("logoX", 94.0).toFloat().coerceIn(2f, 98f)
+            watermarkYPct = pCfg.optDouble("logoY", 6.0).toFloat().coerceIn(4f, 94f)
+            watermarkScalePct = pCfg.optDouble("logoScalePct", 7.5).toFloat().coerceIn(3f, 24f)
+            watermarkRotation = pCfg.optDouble("logoRotation", 0.0).toFloat().coerceIn(-30f, 30f)
+            val txtObj = pCfg.optJSONObject("logoText")
+            watermarkLabel = txtObj?.optString("primary", "MIMI")?.ifBlank { "MIMI" } ?: "MIMI"
+        }
+
+        val wmZone = payload.optJSONObject("watermarkZone") ?: pCfg?.optJSONObject("watermarkZone")
+        if (wmZone != null) {
+            watermarkCorner = wmZone.optString("corner", watermarkCorner)
+        }
+
+        val syncCfg = payload.optJSONObject("audioVideoSync")
+        if (syncCfg != null) {
+            enableTunneling = syncCfg.optBoolean("enableTunneling", false)
+            decoderFallback = syncCfg.optBoolean("decoderFallback", true)
+            autoAvResync = syncCfg.optBoolean("autoAvResync", true)
+            allowedJoiningMs = syncCfg.optLong("allowedVideoJoiningTimeMs", 5000L).coerceIn(1000L, 10000L)
+            minBufferMs = syncCfg.optInt("minBufferMs", 15_000).coerceIn(5_000, 40_000)
+            maxBufferMs = syncCfg.optInt("maxBufferMs", 50_000).coerceAtLeast(minBufferMs + 5_000)
+            bufferForPlaybackMs = syncCfg.optInt("bufferForPlaybackMs", 2_200).coerceIn(800, 8_000)
+            bufferAfterRebufferMs = syncCfg.optInt("bufferForPlaybackAfterRebufferMs", 4_200).coerceAtLeast(bufferForPlaybackMs)
+        }
+
+        playerView.setShowNextButton(hasNextEpisode)
+        playerView.resizeMode = when (aspectMode) {
+            "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        applyWatermarkOverlay()
+
+        streamsList.clear()
+        val arr = payload.optJSONArray("streams") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val mode = obj.optString("mode", "")
+            val url = obj.optString("url", "")
+            if ((mode == "hls" || mode == "mp4") && url.startsWith("http")) {
+                streamsList.add(obj)
+            }
+        }
+
+        if (streamsList.isEmpty()) {
+            Toast.makeText(this, "لا يوجد بث مباشر متاح حالياً", Toast.LENGTH_SHORT).show()
+            MimiTvMainActivity.emitMedia3State(active = false, id = itemId, currentTime = resumeSeconds, duration = 0L)
+            finish()
+            return
+        }
+
+        MimiTvMainActivity.emitMedia3State(active = true, id = itemId, currentTime = resumeSeconds, duration = 0L)
+        currentStreamIdx = 0
+        initMedia3Player()
+        loadStreamAtIndex(0)
+        mainHandler.removeCallbacks(progressRunnable)
+        mainHandler.postDelayed(progressRunnable, 4000L)
+    }
+
+    private fun applyWatermarkOverlay() {
+        if (!showWatermark) {
+            watermarkBadge.visibility = View.GONE
+            return
+        }
+        val lp = watermarkBadge.layoutParams as FrameLayout.LayoutParams
+        lp.gravity = when (watermarkCorner) {
+            "top-left" -> Gravity.TOP or Gravity.START
+            "bottom-right" -> Gravity.BOTTOM or Gravity.END
+            "bottom-left" -> Gravity.BOTTOM or Gravity.START
+            else -> Gravity.TOP or Gravity.END
+        }
+        watermarkBadge.layoutParams = lp
+        watermarkBadge.text = watermarkLabel
+        watermarkBadge.alpha = watermarkOpacity
+        watermarkBadge.rotation = watermarkRotation
+        if (watermarkFreeMode) {
+            watermarkBadge.post {
+                val parent = watermarkBadge.parent as? android.view.View ?: return@post
+                val targetX = parent.width * (watermarkXPct / 100f) - watermarkBadge.width / 2f
+                val targetY = parent.height * (watermarkYPct / 100f) - watermarkBadge.height / 2f
+                watermarkBadge.x = targetX.coerceIn(0f, (parent.width - watermarkBadge.width).coerceAtLeast(0).toFloat())
+                watermarkBadge.y = targetY.coerceIn(0f, (parent.height - watermarkBadge.height).coerceAtLeast(0).toFloat())
+                val baseScale = (watermarkScalePct / 7.5f).coerceIn(0.55f, 2.2f)
+                watermarkBadge.scaleX = baseScale
+                watermarkBadge.scaleY = baseScale
+            }
+        } else {
+            watermarkBadge.scaleX = 0.85f
+            watermarkBadge.scaleY = 0.85f
+            watermarkBadge.translationX = 0f
+            watermarkBadge.translationY = 0f
+        }
+        watermarkBadge.visibility = View.VISIBLE
+    }
+
+    private fun releasePlayerSafely() {
+        mainHandler.removeCallbacks(progressRunnable)
+        mediaSession?.release()
+        mediaSession = null
+        playerView.player = null
+        player?.release()
+        player = null
+    }
+
+    private fun initMedia3Player() {
+        val headerInterceptor = Interceptor { chain ->
+            val reqBuilder = chain.request().newBuilder()
+            for ((k, v) in activeHeaders) {
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            chain.proceed(reqBuilder.build())
+        }
+
+        val okHttp = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .addInterceptor(headerInterceptor)
+            .build()
+
+        val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14; TV) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(minBufferMs, maxBufferMs, bufferForPlaybackMs, bufferAfterRebufferMs)
+            .build()
+
+        val trackSelector = DefaultTrackSelector(this).apply {
+            setParameters(
+                buildUponParameters()
+                    .setForceHighestSupportedBitrate(false)
+                    .setTunnelingEnabled(enableTunneling)
+            )
+        }
+
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(decoderFallback)
+            .setAllowedVideoJoiningTimeMs(allowedJoiningMs)
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        val exo = ExoPlayer.Builder(this, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setSeekBackIncrementMs(SEEK_STEP_MS)
+            .setSeekForwardIncrementMs(SEEK_STEP_MS)
+            .build()
+            .apply {
+                // handleAudioFocus = true guarantees zero overlapping audio with WebView or other apps
+                setAudioAttributes(audioAttributes, true)
+                volume = if (muted) 0f else volumeLevel
+                setPlaybackSpeed(playbackSpeed)
+                playWhenReady = true
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (currentStreamIdx + 1 < streamsList.size) {
+                            resumeSeconds = (currentPosition / 1000L).coerceAtLeast(resumeSeconds)
+                            currentStreamIdx += 1
+                            loadStreamAtIndex(currentStreamIdx)
+                        } else {
+                            showHud("تعذر تشغيل البث — اضغط رجوع لإعادة المحاولة")
+                        }
+                    }
+
+                    override fun onPositionDiscontinuity(
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
+                        reason: Int
+                    ) {
+                        if (autoAvResync && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastResyncTs > 4000L) {
+                                lastResyncTs = now
+                                // Keep playback speed/clock locked cleanly after seeks
+                                setPlaybackSpeed(playbackSpeed)
+                            }
+                        }
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_ENDED) {
+                            val dur = (duration / 1000L).coerceAtLeast(0L)
+                            MimiTvMainActivity.emitMedia3Progress(itemId, dur, dur, true)
+                            if (autoPlayNext && hasNextEpisode) {
+                                MimiTvMainActivity.emitMedia3Next(itemId)
+                                finishWithResult(dur, dur, ended = true, nextRequested = true)
+                            }
+                        }
+                    }
+                })
+            }
+
+        player = exo
+        playerView.player = exo
+        mediaSession = MediaSession.Builder(this, exo).build()
+    }
+
+    private fun loadStreamAtIndex(index: Int) {
+        val exo = player ?: return
+        val stream = streamsList.getOrNull(index) ?: return
+        val url = stream.optString("url", "")
+        if (url.isBlank()) return
+
+        val headersMap = mutableMapOf<String, String>()
+        val hdrObj = stream.optJSONObject("headers")
+        if (hdrObj != null) {
+            val keys = hdrObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = hdrObj.optString(k, "")
+                if (v.isNotBlank()) headersMap[k] = v
+            }
+        }
+        activeHeaders = headersMap
+
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(mediaTitle)
+            .setArtist("ميمي")
+        if (posterUrl.startsWith("http")) {
+            metaBuilder.setArtworkUri(Uri.parse(posterUrl))
+        }
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(url)
+            .setMediaId(itemId.ifBlank { url })
+            .setMediaMetadata(metaBuilder.build())
+            .build()
+
+        exo.setMediaItem(mediaItem)
+        exo.prepare()
+        if (resumeSeconds > 5L) {
+            exo.seekTo(resumeSeconds * 1000L)
+        }
+        exo.playWhenReady = true
+    }
+
+    private fun showHud(text: String) {
+        hudBadge.text = text
+        hudBadge.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(hideHudRunnable)
+        mainHandler.postDelayed(hideHudRunnable, 950L)
+    }
+
+    private fun seekByDelta(deltaSeconds: Long) {
+        val exo = player ?: return
+        val now = System.currentTimeMillis()
+        val dir = if (deltaSeconds >= 0) 1 else -1
+        if (dir == seekAccumDir && now - lastSeekTs < 950L) {
+            seekAccumSeconds += kotlin.math.abs(deltaSeconds)
+        } else {
+            seekAccumDir = dir
+            seekAccumSeconds = kotlin.math.abs(deltaSeconds)
+        }
+        lastSeekTs = now
+
+        val target = (exo.currentPosition + deltaSeconds * 1000L)
+            .coerceAtLeast(0L)
+            .let { if (exo.duration > 0) it.coerceAtMost(exo.duration - 500L) else it }
+        exo.seekTo(target)
+        showHud(if (dir > 0) "+${'$'}seekAccumSeconds ث" else "-${'$'}seekAccumSeconds ث")
+    }
+
+    private fun adjustVolume(delta: Int) {
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        audio.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            if (delta > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+            AudioManager.FLAG_SHOW_UI
+        )
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    if (!playerView.isControllerFullyVisible) {
+                        seekByDelta(10L)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (!playerView.isControllerFullyVisible) {
+                        seekByDelta(-10L)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    player?.let {
+                        if (it.isPlaying) {
+                            it.pause()
+                            showHud("إيقاف مؤقت")
+                        } else {
+                            it.play()
+                            showHud("تشغيل")
+                        }
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    player?.play()
+                    showHud("تشغيل")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    player?.pause()
+                    showHud("إيقاف مؤقت")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    if (hasNextEpisode) {
+                        MimiTvMainActivity.emitMedia3Next(itemId)
+                        finishWithResult(
+                            (player?.currentPosition ?: 0L) / 1000L,
+                            (player?.duration ?: 0L) / 1000L,
+                            ended = false,
+                            nextRequested = true
+                        )
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (!playerView.isControllerFullyVisible) {
+                        player?.let {
+                            if (it.isPlaying) {
+                                it.pause()
+                                showHud("إيقاف مؤقت")
+                            } else {
+                                it.play()
+                                showHud("تشغيل")
+                            }
+                        }
+                        playerView.showController()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (!playerView.isControllerFullyVisible) {
+                        adjustVolume(1)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (!playerView.isControllerFullyVisible) {
+                        playerView.showController()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    if (playerView.isControllerFullyVisible) {
+                        playerView.hideController()
+                        return true
+                    }
+                    val cur = (player?.currentPosition ?: 0L) / 1000L
+                    val dur = (player?.duration ?: 0L) / 1000L
+                    finishWithResult(cur, dur, ended = false, nextRequested = false)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun finishWithResult(curSec: Long, durSec: Long, ended: Boolean, nextRequested: Boolean) {
+        val data = Intent().apply {
+            putExtra("id", itemId)
+            putExtra("currentTime", curSec)
+            putExtra("duration", durSec)
+            putExtra("ended", ended)
+            putExtra("nextRequested", nextRequested)
+        }
+        setResult(Activity.RESULT_OK, data)
+        finish()
+    }
+
+    private fun hideSystemBars() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        val cur = (player?.currentPosition ?: 0L) / 1000L
+        val dur = (player?.duration ?: 0L) / 1000L
+        if (cur > 3L) {
+            MimiTvMainActivity.emitMedia3Progress(itemId, cur, dur, false)
+        }
+        MimiTvMainActivity.emitMedia3Closed(itemId, cur, dur, false)
+        if (activePlayerInstance === this) activePlayerInstance = null
+        releasePlayerSafely()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_PAYLOAD_JSON = "mimi_media3_payload_json"
+        const val SEEK_STEP_MS = 10_000L
+        private var activePlayerInstance: MimiMedia3PlayerActivity? = null
+
+        fun closeIfActive() {
+            activePlayerInstance?.finish()
+        }
+    }
+}
+`);
+    }
+
+    if (file === 'MimiTvMainActivity.kt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', 'attachment; filename="MimiTvMainActivity.kt"');
+      }
+      return res.send(`// Mimi Android TV / Android Box Host Activity with Native Jetpack Media3 1.11.2 JS Bridge
+// Package: ${bridge.packageName}
+// Connects the Mimi Web Platform (${origin}) seamlessly with Native ExoPlayer Media3 + full D-Pad Remote Control.
+
+package ${bridge.packageName}
+
+import android.annotation.SuppressLint
+import android.app.UiModeManager
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.appcompat.app.AppCompatActivity
+import ${bridge.packageName}.player.MimiMedia3PlayerActivity
+import ${bridge.packageName}.sync.MimiSilentSyncWorker
+import org.json.JSONObject
+
+class MimiTvMainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        activeInstance = this
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#050304"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                cacheMode = WebSettings.LOAD_DEFAULT
+                userAgentString = "${'$'}userAgentString MimiAndroidTV/1.0 Media3/1.11.2"
+            }
+            webChromeClient = object : WebChromeClient() {
+                private var customView: View? = null
+                private var customViewCallback: CustomViewCallback? = null
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view == null) return
+                    customView = view
+                    customViewCallback = callback
+                    val decor = window.decorView as? android.widget.FrameLayout ?: return
+                    decor.addView(
+                        view,
+                        android.widget.FrameLayout.LayoutParams(
+                            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                            android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    webView.visibility = View.GONE
+                }
+
+                override fun onHideCustomView() {
+                    val view = customView ?: return
+                    val decor = window.decorView as? android.widget.FrameLayout
+                    decor?.removeView(view)
+                    customView = null
+                    customViewCallback?.onCustomViewHidden()
+                    customViewCallback = null
+                    webView.visibility = View.VISIBLE
+                    webView.requestFocus()
+                }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    val host = request.url.host ?: return false
+                    return if (host.contains("${new URL(origin).hostname}")) {
+                        false
+                    } else {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                        } catch (_: Exception) {}
+                        true
+                    }
+                }
+            }
+            addJavascriptInterface(Media3JsBridge(), "MimiMedia3Bridge")
+        }
+
+        setContentView(webView)
+        webView.requestFocus()
+        MimiSilentSyncWorker.schedule(this)
+        webView.loadUrl("${origin}")
+    }
+
+    private fun isRunningOnTv(): Boolean {
+        val uiModeManager = getSystemService(UI_MODE_SERVICE) as UiModeManager
+        return uiModeManager.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    private fun isGoogleTvDevice(): Boolean {
+        val pm = packageManager
+        return isRunningOnTv() ||
+            pm.hasSystemFeature("android.software.leanback") ||
+            pm.hasSystemFeature("com.google.android.tv")
+    }
+
+    private fun dispatchWebKey(keyName: String) {
+        val safeKey = JSONObject.quote(keyName)
+        webView.evaluateJavascript(
+            "window.dispatchEvent(new KeyboardEvent('keydown', { key: ${'$'}safeKey, bubbles: true, cancelable: true }));",
+            null
+        )
+    }
+
+    private fun pauseAndDetachAllWebMedia() {
+        webView.evaluateJavascript(
+            "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){m.pause();if(m.getAttribute('src')){m.removeAttribute('src');m.load();}});}catch(e){}})();",
+            null
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView.onResume()
+        webView.requestFocus()
+    }
+
+    override fun onPause() {
+        pauseAndDetachAllWebMedia()
+        webView.onPause()
+        super.onPause()
+    }
+
+    inner class Media3JsBridge {
+        @JavascriptInterface
+        fun isAvailable(): Boolean = true
+
+        @JavascriptInterface
+        fun getVersion(): String = "1.11.2"
+
+        @JavascriptInterface
+        fun getApiVersion(): String = "5.0.0"
+
+        @JavascriptInterface
+        fun isTvDevice(): Boolean = isGoogleTvDevice()
+
+        @JavascriptInterface
+        fun play(payloadJson: String): Boolean {
+            runOnUiThread {
+                // Strictly stop all WebView video/audio before opening native Media3 to eliminate overlap
+                pauseAndDetachAllWebMedia()
+                val intent = Intent(this@MimiTvMainActivity, MimiMedia3PlayerActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    putExtra(MimiMedia3PlayerActivity.EXTRA_PAYLOAD_JSON, payloadJson)
+                }
+                startActivity(intent)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun close() {
+            runOnUiThread {
+                MimiMedia3PlayerActivity.closeIfActive()
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                    dispatchWebKey("GoBack")
+                    return true
+                }
+                KeyEvent.KEYCODE_SEARCH -> {
+                    dispatchWebKey("Search")
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU -> {
+                    dispatchWebKey("ContextMenu")
+                    return true
+                }
+                KeyEvent.KEYCODE_BOOKMARK, KeyEvent.KEYCODE_STAR -> {
+                    dispatchWebKey("FavoriteStore0")
+                    return true
+                }
+                KeyEvent.KEYCODE_INFO -> {
+                    dispatchWebKey("Info")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    dispatchWebKey("MediaPlayPause")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    dispatchWebKey("MediaPlay")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    dispatchWebKey("MediaPause")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    dispatchWebKey("MediaFastForward")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    dispatchWebKey("MediaRewind")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    dispatchWebKey("MediaTrackNext")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    dispatchWebKey("MediaTrackPrevious")
+                    return true
+                }
+                KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    dispatchWebKey("ChannelUp")
+                    return true
+                }
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    dispatchWebKey("ChannelDown")
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    companion object {
+        private var activeInstance: MimiTvMainActivity? = null
+
+        fun emitMedia3Progress(id: String, currentTime: Long, duration: Long, ended: Boolean) {
+            val host = activeInstance ?: return
+            val detail = JSONObject()
+                .put("id", id)
+                .put("currentTime", currentTime)
+                .put("duration", duration)
+                .put("ended", ended)
+                .toString()
+            host.runOnUiThread {
+                host.webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mimi:media3-progress', { detail: ${'$'}detail }));",
+                    null
+                )
+            }
+        }
+
+        fun emitMedia3Next(id: String) {
+            val host = activeInstance ?: return
+            val safeId = JSONObject.quote(id)
+            host.runOnUiThread {
+                host.webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mimi:media3-next', { detail: { id: ${'$'}safeId } }));",
+                    null
+                )
+            }
+        }
+
+        fun emitMedia3State(active: Boolean, id: String, currentTime: Long, duration: Long) {
+            val host = activeInstance ?: return
+            val detail = JSONObject()
+                .put("active", active)
+                .put("id", id)
+                .put("currentTime", currentTime)
+                .put("duration", duration)
+                .toString()
+            host.runOnUiThread {
+                host.webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mimi:media3-state', { detail: ${'$'}detail }));",
+                    null
+                )
+            }
+        }
+
+        fun emitMedia3Closed(id: String, currentTime: Long, duration: Long, ended: Boolean) {
+            val host = activeInstance ?: return
+            val detail = JSONObject()
+                .put("active", false)
+                .put("id", id)
+                .put("currentTime", currentTime)
+                .put("duration", duration)
+                .put("ended", ended)
+                .toString()
+            host.runOnUiThread {
+                host.webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mimi:media3-closed', { detail: ${'$'}detail }));",
+                    null
+                )
+            }
+        }
+    }
+}
+`);
+    }
+
+    if (file === 'build-media3-deps.gradle.kts') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', 'attachment; filename="build-media3-deps.gradle.kts"');
+      }
+      return res.send(`// Mimi Android TV / TV Box Gradle Dependencies (Latest Stable Jetpack Media3 1.11.2)
+// Paste inside your module build.gradle.kts -> dependencies { ... }
+
+val media3Version = "1.11.2"
+
+dependencies {
+    // Jetpack Media3 ExoPlayer Core + Streaming Protocols
+    implementation("androidx.media3:media3-exoplayer:${'$'}media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:${'$'}media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:${'$'}media3Version")
+    implementation("androidx.media3:media3-ui:${'$'}media3Version")
+    implementation("androidx.media3:media3-session:${'$'}media3Version")
+    implementation("androidx.media3:media3-common:${'$'}media3Version")
+    implementation("androidx.media3:media3-datasource-okhttp:${'$'}media3Version")
+
+    // Android TV Leanback + Networking + Silent Background Sync
+    implementation("androidx.leanback:leanback:1.0.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+}
+`);
+    }
+
+    if (file === 'AndroidManifest-TV-snippet.xml') {
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', 'attachment; filename="AndroidManifest-TV-snippet.xml"');
+      }
+      return res.send(`<!-- Mimi Android TV / Android TV Box Manifest Configuration -->
+<!-- Merge these lines into app/src/main/AndroidManifest.xml -->
+
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+
+<!-- Enable installation on ALL Android Phones, Tablets, Android TV & Google TV Boxes -->
+<uses-feature android:name="android.software.leanback" android:required="false" />
+<uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+<uses-feature android:name="android.hardware.faketouch" android:required="false" />
+<uses-feature android:name="android.hardware.dpad" android:required="false" />
+
+<application
+    android:hardwareAccelerated="true"
+    android:usesCleartextTraffic="false"
+    android:supportsRtl="true"
+    android:banner="@drawable/tv_banner">
+
+    <!-- Main Host Activity (WebView + Native Media3 JS Bridge + Google TV & Android TV Remote) -->
+    <activity
+        android:name=".MimiTvMainActivity"
+        android:exported="true"
+        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+        android:screenOrientation="unspecified">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent-filter>
+    </activity>
+
+    <!-- Native Jetpack Media3 1.11.2 ExoPlayer Activity -->
+    <activity
+        android:name=".player.MimiMedia3PlayerActivity"
+        android:exported="false"
+        android:launchMode="singleTop"
+        android:supportsPictureInPicture="true"
+        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+        android:screenOrientation="landscape"
+        android:theme="@style/Theme.AppCompat.NoActionBar" />
+</application>
+`);
+    }
+
+    return res.status(404).json({ok: false, error: 'Android SDK file not found'});
+  });
+
+  // Permanent single X-API-Key guard for all Android Bridge data endpoints
+  router.use((req, res, next) => {
+    const headerApi = String(req.get('x-api-key') || '').trim();
+    const headerAndroid = String(req.get('x-android-key') || '').trim();
+    const authHeader = String(req.get('authorization') || '').trim();
+    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const queryToken = String(req.query.api_key || req.query.token || '').trim();
+    const provided = headerApi || headerAndroid || bearer || queryToken;
+
+    const validPermanent = provided ? deps.verifyPermanentApiKey(provided) : false;
+    const validLegacy = provided ? deps.verifyAndroidBridgeToken(provided) : false;
+    const globalApiKey = (process.env.MIMI_API_KEY || process.env.EILIN_API_KEY || '').trim();
+    const validGlobal = globalApiKey && provided ? safeEqualKey(provided, globalApiKey) : false;
+
+    if (!validPermanent && !validLegacy && !validGlobal) {
+      return res.status(401).json({
+        ok: false,
+        error: 'مفتاح X-API-Key الدائم غير صالح أو مفقود. انسخه من لوحة التحكم /mimi.',
+      });
+    }
+    next();
+  });
+
+  function buildManifest(origin: string) {
+    const settings = deps.getSiteSettings();
+    const bridge = deps.getAndroidBridgeSettings();
+    const revision = deps.getPlatformRevision();
+    return {
+      revision,
+      packageName: bridge.packageName,
+      minVersionCode: bridge.minVersionCode,
+      silentSyncIntervalMinutes: bridge.silentSyncIntervalMinutes,
+      foregroundPollSeconds: 60,
+      otaBanner: bridge.otaBanner || settings.externalAppBanner,
+      branding: {
+        siteName: settings.siteName,
+        tagline: settings.tagline,
+        logoUrl:
+          makeAbs(origin, settings.logoUrl) ||
+          `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+        watermarkLogoUrl:
+          makeAbs(origin, settings.playerLogoUrl || settings.logoUrl) ||
+          `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+        icon512Url: `${origin}/assets/mimi-icon-512.png`,
+        icon192Url: `${origin}/assets/mimi-icon-192.png`,
+        splashBackdropUrl: `${origin}/assets/splash-backdrop-4k.jpg`,
+      },
+      intro: {
+        mode: settings.introMode === 'video' ? 'video' : 'cinema-logo',
+        enabled: settings.introEnabled,
+        durationMs: settings.introDurationMs || 2600,
+        showLoadingBar: false,
+        backdropUrl:
+          makeAbs(origin, settings.introBackdropUrl) ||
+          `${origin}/assets/splash-backdrop-4k.jpg`,
+        logoUrl:
+          makeAbs(origin, settings.introLogoUrl) ||
+          `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+        videoUrl:
+          makeAbs(origin, settings.introVideoUrl) ||
+          `${origin}/assets/mimi-intro-drama.mp4`,
+        videoFit: settings.introVideoFit || 'cover',
+        videoMuted: settings.introVideoMuted ?? true,
+        videoOverlayLogo: settings.introVideoOverlayLogo ?? false,
+        logoEffect: settings.introLogoEffect || 'clean-cinema-scale',
+        logoScale: settings.introLogoScale ?? 1,
+        logoOpacity: settings.introLogoOpacity ?? 1,
+        bgOverlayOpacity: settings.introBgOverlayOpacity ?? 0.8,
+        showSkipButton: settings.introShowSkipButton ?? false,
+        oncePerSession: settings.introOncePerSession ?? true,
+        showText: false,
+        showFrame: false,
+      },
+      player: buildFullPlayerMedia3Config(origin, settings),
+      uiLayouts: buildDeviceUiLayouts(origin, settings, revision),
+      endpoints: {
+        uiLayouts: `${origin}/api/v5/ui-layouts`,
+        designSystem: `${origin}/api/v5/design-system`,
+        fullCatalog: `${origin}/api/v5/full-catalog`,
+        syncStatus: `${origin}/api/v5/sync/status`,
+        liveSse: `${origin}/api/android/live`,
+      },
+      theme: {
+        background: '#050304',
+        surface: '#12080A',
+        accentCrimson: settings.siteControls?.accentColor || '#E50914',
+        accentRed: '#FF1E2D',
+        accentGold: settings.siteControls?.goldColor || '#F5D393',
+      },
+    };
+  }
+
+  router.get('/manifest', (req, res) => {
+    const origin = sanitizeOrigin(req);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ok: true, data: buildManifest(origin)});
+  });
+
+  // Silent Differential Sync Endpoint for Android App
+  router.get('/silent-sync', async (req, res) => {
+    const origin = sanitizeOrigin(req);
+    const revision = deps.getPlatformRevision();
+    const since = Number(req.query.since || 0);
+    const forceRefresh = req.query.refresh === '1';
+    const bridge = deps.getAndroidBridgeSettings();
+
+    if (!forceRefresh && since > 0 && since === revision) {
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.json({
+        ok: true,
+        changed: false,
+        revision,
+        syncIntervalMinutes: bridge.silentSyncIntervalMinutes,
+      });
+    }
+
+    try {
+      const catalog = await deps.loadHomeCatalog(forceRefresh);
+      const manifest = buildManifest(origin);
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json({
+        ok: true,
+        changed: true,
+        revision,
+        syncIntervalMinutes: bridge.silentSyncIntervalMinutes,
+        manifest,
+        catalog: {
+          dailyDate: catalog.dailyDate || null,
+          fetchedAt: catalog.fetchedAt,
+          featured: catalog.featured.map((i) => formatAndroidItem(i, origin)),
+          latestEpisodes: catalog.latestEpisodes.map((i) => formatAndroidItem(i, origin)),
+          movies: catalog.movies.map((i) => formatAndroidItem(i, origin)),
+          series: catalog.allSeries.map((i) => formatAndroidItem(i, origin)),
+          completedSeries: catalog.completedSeries.map((i) => formatAndroidItem(i, origin)),
+          customSections: (catalog.customSections || []).map((sec) => ({
+            id: sec.id,
+            title: sec.title,
+            subtitle: sec.subtitle || '',
+            sourceName: sec.sourceName || 'ميمي',
+            items: sec.items.map((i) => formatAndroidItem(i, origin)),
+          })),
+        },
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر إتمام المزامنة الصامتة حالياً'});
+    }
+  });
+
+  // Live SSE Real-Time Push Stream for Android (instant sync notification whenever anything changes)
+  router.get('/live', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const origin = sanitizeOrigin(req);
+    const includeSnapshot = req.query.includeData === '1' || req.query.withCatalog === '1';
+    deps.onLiveClientChange?.(1);
+
+    const push = (evName: string, payload: unknown) => {
+      try {
+        res.write(`event: ${evName}\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // Closed socket
+      }
+    };
+
+    push('ready', {
+      ok: true,
+      revision: deps.getPlatformRevision(),
+      timestamp: Date.now(),
+      syncUrl: `${origin}/api/android/silent-sync`,
+    });
+
+    const unsub = deps.subscribePlatformUpdates((ev) => {
+      if (!includeSnapshot) {
+        push('sync', {...ev, syncUrl: `${origin}/api/android/silent-sync`});
+        return;
+      }
+      void deps
+        .loadHomeCatalog(false)
+        .then((catalog) => {
+          push('sync', {
+            ...ev,
+            catalog: {
+              featured: catalog.featured.slice(0, 12).map((i) => formatAndroidItem(i, origin)),
+              latestEpisodes: catalog.latestEpisodes.slice(0, 24).map((i) => formatAndroidItem(i, origin)),
+              movies: catalog.movies.slice(0, 24).map((i) => formatAndroidItem(i, origin)),
+              series: catalog.allSeries.slice(0, 24).map((i) => formatAndroidItem(i, origin)),
+            },
+          });
+        })
+        .catch(() => {
+          push('sync', ev);
+        });
+    });
+
+    const ping = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        // Closed socket
+      }
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(ping);
+      unsub();
+      deps.onLiveClientChange?.(-1);
+      res.end();
+    });
+  });
+
+  function decodeItemUrl(pathId?: string, queryUrl?: unknown): string | null {
+    const rawUrl = typeof queryUrl === 'string' ? queryUrl.trim() : '';
+    if (rawUrl) return deps.isAllowedUrl(rawUrl) ? rawUrl : null;
+    const rawId = (pathId || '').trim();
+    if (!rawId || rawId.length > 2048) return null;
+    try {
+      const decoded = Buffer.from(rawId, 'base64url').toString('utf8').trim();
+      return deps.isAllowedUrl(decoded) ? decoded : null;
+    } catch {
+      return null;
+    }
+  }
+
+  router.get('/series/:id', async (req, res) => {
+    const targetUrl = decodeItemUrl(String(req.params.id || ''), req.query.url);
+    if (!targetUrl) return res.status(400).json({ok: false, error: 'معرف المسلسل غير صالح'});
+    try {
+      const origin = sanitizeOrigin(req);
+      const detail = await deps.loadSeriesDetail(targetUrl);
+      const absCover = makeAbs(origin, detail.cover);
+      res.json({
+        ok: true,
+        data: {
+          id: Buffer.from(detail.url).toString('base64url'),
+          title: detail.title,
+          cover: absCover,
+          coverProxyUrl: proxyImg(origin, absCover),
+          story: detail.story || '',
+          cast: detail.cast,
+          castLinks: detail.castLinks || [],
+          seasons: (detail.seasons || []).map((s) => ({
+            number: s.number,
+            label: s.label,
+            episodes: s.episodes.map((ep) => formatAndroidItem(ep, origin)),
+          })),
+          episodes: detail.episodes.map((ep) => formatAndroidItem(ep, origin)),
+        },
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر جلب تفاصيل المسلسل'});
+    }
+  });
+
+  router.get('/stream-bundle/:id', async (req, res) => {
+    const targetUrl = decodeItemUrl(String(req.params.id || ''), req.query.url);
+    if (!targetUrl) return res.status(400).json({ok: false, error: 'معرف الحلقة أو الفيلم غير صالح'});
+    try {
+      const origin = sanitizeOrigin(req);
+      const refresh = req.query.refresh === '1';
+      const [detail, rawStreams] = await Promise.all([
+        deps.loadWatchDetail(targetUrl, refresh),
+        deps.resolveUnifiedStreams(targetUrl, refresh),
+      ]);
+      const streams = rawStreams.map((s) => formatAndroidStream(s, origin));
+      const bestDirect = streams.find((s) => s.isDirectPlayable && s.playbackUrl) || null;
+      const embedFallback = streams.find((s) => s.requiresWebView && s.playbackUrl) || null;
+      const absPoster = makeAbs(origin, detail.poster);
+      const settings = deps.getSiteSettings();
+
+      res.json({
+        ok: true,
+        data: {
+          id: Buffer.from(detail.url).toString('base64url'),
+          title: detail.title,
+          type: detail.type,
+          poster: absPoster,
+          posterProxyUrl: proxyImg(origin, absPoster),
+          story: detail.story || '',
+          cast: detail.cast,
+          episodeNumber: detail.episodeNumber || null,
+          prevEpisode: detail.prevEpisode ? formatAndroidItem(detail.prevEpisode, origin) : null,
+          nextEpisode: detail.nextEpisode ? formatAndroidItem(detail.nextEpisode, origin) : null,
+          episodes: detail.episodes.map((ep) => formatAndroidItem(ep, origin)),
+          embedPlayerUrl: `${origin}/?embed=1&id=${encodeURIComponent(Buffer.from(detail.url).toString('base64url'))}`,
+          playerBrand: {
+            watermarkLogoUrl:
+              makeAbs(origin, settings.playerLogoUrl || settings.logoUrl) ||
+              `${origin}/assets/aistudio/1798719700046_34953e90.png`,
+            showWatermark: settings.showPlayerWatermark,
+            watermarkPosition: settings.watermarkPosition,
+            logoEffect: settings.playerLogoEffect || 'kinetic-float',
+            logoSpeed: settings.playerLogoSpeed ?? 1,
+            logoSize: settings.playerLogoSize || 'sm',
+            logoOpacity: settings.playerLogoOpacity ?? 0.9,
+            logoFrame: settings.playerLogoFrame || 'none',
+            logoFreeMode: Boolean(settings.playerLogoFreeMode),
+            logoX: settings.playerLogoX ?? 94,
+            logoY: settings.playerLogoY ?? 6,
+            logoScalePct: settings.playerLogoScalePct ?? 7.5,
+            logoRotation: settings.playerLogoRotation ?? 0,
+            logoText: settings.logoText || null,
+            autoPlayNextEpisode: settings.autoPlayNextEpisode,
+          },
+          primary: bestDirect || streams[0] || null,
+          bestDirectStream: bestDirect,
+          embedFallback,
+          streams,
+        },
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر تجهيز حزمة البث للأندرويد'});
+    }
+  });
+
+  router.get('/catalog/:category', async (req, res) => {
+    const category = String(req.params.category || 'latest') as CatalogCategory;
+    if (!VALID_CATEGORIES.has(category)) {
+      return res.status(400).json({ok: false, error: 'Invalid category'});
+    }
+    const page = Math.max(1, Math.min(50, parseInt(String(req.query.page || '1'), 10) || 1));
+    try {
+      const origin = sanitizeOrigin(req);
+      const items = await deps.loadCatalogPage(category, page);
+      res.json({
+        ok: true,
+        page,
+        items: items.map((i) => formatAndroidItem(i, origin)),
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر جلب القسم'});
+    }
+  });
+
+  router.get('/search', async (req, res) => {
+    const q = String(req.query.q || '').trim().slice(0, 120);
+    if (!q) return res.status(400).json({ok: false, error: 'Missing query q'});
+    try {
+      const origin = sanitizeOrigin(req);
+      const items = await deps.searchCatalog(q);
+      res.json({
+        ok: true,
+        query: q,
+        items: items.map((i) => formatAndroidItem(i, origin)),
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر إتمام البحث'});
+    }
+  });
+
+  router.get('/actor', async (req, res) => {
+    const name = String(req.query.name || '').trim().slice(0, 120);
+    const actorUrl = String(req.query.url || '').trim() || undefined;
+    if (!name || !deps.findActorWorks) {
+      return res.status(400).json({ok: false, error: 'اسم الممثل مطلوب'});
+    }
+    try {
+      const origin = sanitizeOrigin(req);
+      const result = await deps.findActorWorks(name, actorUrl);
+      res.json({
+        ok: true,
+        name: result.name,
+        total: result.total,
+        seriesCount: result.seriesCount,
+        moviesCount: result.moviesCount,
+        works: result.works.map((i) => formatAndroidItem(i, origin)),
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر جلب أعمال الممثل'});
+    }
+  });
+
+  return router;
+}
