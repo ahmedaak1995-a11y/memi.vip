@@ -4,6 +4,7 @@ import * as cheerio from 'cheerio';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import {Readable} from 'stream';
 import {spawn, type ChildProcess} from 'child_process';
 import {fileURLToPath} from 'url';
 import type {
@@ -196,13 +197,16 @@ import {
   createSupportTicket,
   deleteCommentByAdmin,
   deleteSupportTicket,
+  getAppDownloadStats,
   getMediaCommunitySummary,
   getVisitorStats,
   likeGuestComment,
   listAllCommentsForAdmin,
   listSupportTickets,
+  recordAppDownload,
   recordVisitorHit,
   updateSupportTicketStatus,
+  type AppDownloadPlatform,
 } from './server/communityStore.ts';
 import {
   clearAdminSessionCookie,
@@ -2882,6 +2886,172 @@ async function createServer() {
       settings: getSiteSettings(),
       updatedAt: getSiteSettingsUpdatedAt(),
     });
+  });
+
+  // Public app download stats (starts above 518,000, zero exposure of raw APK URL)
+  const DEFAULT_HIDDEN_APK_URL =
+    'https://github.com/ahmedaak1995-a11y/memi.vip/releases/download/memi/Memi.apk';
+  const ALLOWED_APK_HOSTS = new Set([
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'raw.githubusercontent.com',
+  ]);
+  const downloadRateHits = new Map<string, number[]>();
+
+  function resolveHiddenApkUrl(): string {
+    const fromEnv = (process.env.MIMI_APK_URL || '').trim();
+    if (fromEnv) {
+      try {
+        const parsed = new URL(fromEnv);
+        if (parsed.protocol === 'https:') {
+          return parsed.toString();
+        }
+      } catch {
+        // Fallback to default server-side URL
+      }
+    }
+    return DEFAULT_HIDDEN_APK_URL;
+  }
+
+  function isAllowedApkUrl(rawUrl: string, extraAllowedHost?: string): boolean {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '0.0.0.0' ||
+        /^10\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host)
+      ) {
+        return false;
+      }
+      if (ALLOWED_APK_HOSTS.has(host)) return true;
+      if (extraAllowedHost && host === extraAllowedHost.toLowerCase()) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  app.get('/api/app-downloads/stats', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, must-revalidate');
+    res.json({
+      ok: true,
+      stats: getAppDownloadStats(),
+    });
+  });
+
+  // Hidden APK download proxy: streams Memi.apk from server without exposing raw GitHub URL
+  app.get('/api/download/memi', async (req, res) => {
+    const rawPlatform = String(req.query.platform || 'mobile').trim().toLowerCase();
+    const platform: AppDownloadPlatform =
+      rawPlatform === 'tablet' || rawPlatform === 'tv' ? rawPlatform : 'mobile';
+
+    // Rate-limit counter increments per client IP while still serving downloads
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'anon').slice(0, 64);
+    const now = Date.now();
+    const recent = (downloadRateHits.get(clientIp) || []).filter((ts) => now - ts < 60_000);
+    if (recent.length < 15) {
+      recordAppDownload(platform);
+      recent.push(now);
+      downloadRateHits.set(clientIp, recent);
+      if (downloadRateHits.size > 2000) {
+        for (const [k, list] of downloadRateHits.entries()) {
+          if (list.every((ts) => now - ts >= 60_000)) downloadRateHits.delete(k);
+        }
+      }
+    }
+
+    const hiddenUrl = resolveHiddenApkUrl();
+    let envHost: string | undefined;
+    try {
+      if ((process.env.MIMI_APK_URL || '').trim()) {
+        envHost = new URL(hiddenUrl).hostname.toLowerCase();
+      }
+    } catch {
+      envHost = undefined;
+    }
+
+    if (!isAllowedApkUrl(hiddenUrl, envHost)) {
+      return res.status(503).json({ok: false, error: 'رابط التحميل غير متاح مؤقتاً'});
+    }
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Disposition', 'attachment; filename="Memi.apk"');
+
+    // Follow redirects manually so every hop is allowlist-verified
+    let currentUrl = hiddenUrl;
+    let upstream: Response | null = null;
+    try {
+      for (let hop = 0; hop < 6; hop++) {
+        if (!isAllowedApkUrl(currentUrl, envHost)) {
+          upstream = null;
+          break;
+        }
+        const resp = await fetch(currentUrl, {
+          redirect: 'manual',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'application/vnd.android.package-archive, application/octet-stream, */*',
+          },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) break;
+          const nextUrl = new URL(location, currentUrl).toString();
+          if (!isAllowedApkUrl(nextUrl, envHost)) {
+            upstream = null;
+            break;
+          }
+          currentUrl = nextUrl;
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+
+      if (upstream && upstream.ok && upstream.body) {
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        const contentLength = upstream.headers.get('content-length');
+        if (contentLength && /^\d+$/.test(contentLength)) {
+          res.setHeader('Content-Length', contentLength);
+        }
+        const nodeStream = Readable.fromWeb(
+          upstream.body as unknown as Parameters<typeof Readable.fromWeb>[0],
+        );
+        const abortStream = () => {
+          if (!nodeStream.destroyed) nodeStream.destroy();
+        };
+        req.on('close', abortStream);
+        nodeStream.on('error', () => {
+          if (!res.headersSent) {
+            res.status(502).end();
+          } else {
+            res.end();
+          }
+        });
+        nodeStream.pipe(res);
+        return;
+      }
+    } catch {
+      // Fallback below when upstream streaming times out or egress is blocked
+    }
+
+    if (isAllowedApkUrl(currentUrl, envHost)) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      return res.redirect(302, currentUrl);
+    }
+    return res.redirect(302, hiddenUrl);
   });
 
   app.post('/api/admin/database/reset', requireAdminAuth, async (_req, res) => {

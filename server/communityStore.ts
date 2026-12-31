@@ -360,3 +360,82 @@ export function deleteSupportTicket(ticketId: string): boolean {
   atomicWriteJson(SUPPORT_FILE, supportStore);
   return true;
 }
+
+// ---------- App Download Counter (starts above 518,000) ----------
+export type AppDownloadPlatform = 'mobile' | 'tablet' | 'tv';
+
+export interface AppDownloadStats {
+  totalDownloads: number;
+  displayCount: string;
+  byPlatform: Record<AppDownloadPlatform, number>;
+  lastUpdatedAt: number;
+}
+
+const DOWNLOAD_STATS_FILE = path.join(DATA_DIR, 'download-stats.json');
+const DOWNLOAD_BASELINE_PLATFORM: Record<AppDownloadPlatform, number> = {
+  mobile: 328400,
+  tablet: 94120,
+  tv: 95900,
+};
+const DOWNLOAD_BASELINE =
+  DOWNLOAD_BASELINE_PLATFORM.mobile +
+  DOWNLOAD_BASELINE_PLATFORM.tablet +
+  DOWNLOAD_BASELINE_PLATFORM.tv; // 518,420
+
+interface DownloadStatsStoreData {
+  totalDownloads: number;
+  byPlatform: Record<AppDownloadPlatform, number>;
+  lastUpdatedAt: number;
+}
+
+const downloadStatsStore: DownloadStatsStoreData = (() => {
+  const loaded = readJson<Partial<DownloadStatsStoreData>>(DOWNLOAD_STATS_FILE, {});
+  const mobile = Math.max(
+    DOWNLOAD_BASELINE_PLATFORM.mobile,
+    Math.floor(Number(loaded.byPlatform?.mobile) || DOWNLOAD_BASELINE_PLATFORM.mobile),
+  );
+  const tablet = Math.max(
+    DOWNLOAD_BASELINE_PLATFORM.tablet,
+    Math.floor(Number(loaded.byPlatform?.tablet) || DOWNLOAD_BASELINE_PLATFORM.tablet),
+  );
+  const tv = Math.max(
+    DOWNLOAD_BASELINE_PLATFORM.tv,
+    Math.floor(Number(loaded.byPlatform?.tv) || DOWNLOAD_BASELINE_PLATFORM.tv),
+  );
+  const computedTotal = mobile + tablet + tv;
+  const totalDownloads = Math.max(
+    DOWNLOAD_BASELINE,
+    computedTotal,
+    Math.floor(Number(loaded.totalDownloads) || DOWNLOAD_BASELINE),
+  );
+  return {
+    totalDownloads,
+    byPlatform: {mobile, tablet, tv},
+    lastUpdatedAt: Number(loaded.lastUpdatedAt) || Date.now(),
+  };
+})();
+
+export function getAppDownloadStats(): AppDownloadStats {
+  const total = Math.max(DOWNLOAD_BASELINE, downloadStatsStore.totalDownloads);
+  return {
+    totalDownloads: total,
+    displayCount: total.toLocaleString('en-US'),
+    byPlatform: {...downloadStatsStore.byPlatform},
+    lastUpdatedAt: downloadStatsStore.lastUpdatedAt || Date.now(),
+  };
+}
+
+export function recordAppDownload(platform: AppDownloadPlatform): AppDownloadStats {
+  const safePlatform: AppDownloadPlatform =
+    platform === 'tablet' || platform === 'tv' ? platform : 'mobile';
+  downloadStatsStore.byPlatform[safePlatform] =
+    Math.max(DOWNLOAD_BASELINE_PLATFORM[safePlatform], downloadStatsStore.byPlatform[safePlatform]) + 1;
+  downloadStatsStore.totalDownloads =
+    downloadStatsStore.byPlatform.mobile +
+    downloadStatsStore.byPlatform.tablet +
+    downloadStatsStore.byPlatform.tv;
+  downloadStatsStore.lastUpdatedAt = Date.now();
+  atomicWriteJson(DOWNLOAD_STATS_FILE, downloadStatsStore);
+  return getAppDownloadStats();
+}
+

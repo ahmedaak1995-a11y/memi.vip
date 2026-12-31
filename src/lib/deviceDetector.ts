@@ -164,6 +164,38 @@ export function applyDeviceAttributes(profile: DeviceProfile): void {
   root.style.setProperty('--app-vh', `${profile.height}px`);
 }
 
+export function shouldShowAppDownloadLink(profile: DeviceProfile): boolean {
+  if (typeof navigator !== 'undefined') {
+    const ua = (navigator.userAgent || '').toLowerCase();
+    // Strictly hide inside native Android WebView app (web only)
+    if (/mimiandroid|eilinandroid/.test(ua)) return false;
+    // Strictly hide on Safari browser (iPhone Safari, iPad Safari, macOS Safari)
+    const isSafariUa =
+      /safari/.test(ua) &&
+      !/chrome|chromium|crios|fxios|edg\/|edga\/|edgios\/|opr\/|opera|samsungbrowser|brave/.test(ua);
+    if (isSafariUa || profile.browser === 'safari') return false;
+  } else if (profile.browser === 'safari') {
+    return false;
+  }
+
+  // Hide on iOS / iPadOS devices (Android APK is for Android & Desktop web only)
+  if (profile.os === 'ios' || profile.os === 'ipados') return false;
+
+  const isAndroidDevice =
+    profile.os === 'android' ||
+    profile.os === 'android-tv' ||
+    profile.os === 'google-tv' ||
+    profile.isSmartTv;
+
+  const isDesktopDevice =
+    profile.kind === 'desktop' ||
+    profile.os === 'windows' ||
+    profile.os === 'macos' ||
+    profile.os === 'linux';
+
+  return isAndroidDevice || isDesktopDevice;
+}
+
 export function formatVisitorCount(count: number): string {
   const safe = Math.max(617000, Math.floor(Number(count) || 617000));
   if (safe >= 1_000_000) {

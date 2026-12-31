@@ -26,7 +26,7 @@ export const EILIN_LOGO_URL = MIMI_ICON_URL;
 export const EILIN_LOGO_FALLBACK = MIMI_LOGO_FALLBACK;
 
 export const DEFAULT_INTRO_VIDEO_URL = '/assets/mimi-intro-drama.mp4';
-export const DEFAULT_APP_DOWNLOAD_URL = 'https://betadrop.app/i/fbzgTH';
+export const DEFAULT_APP_DOWNLOAD_URL = '/api/download/memi';
 export const DEFAULT_INSTAGRAM_URL = 'https://instagram.com';
 export const DEFAULT_TIKTOK_URL = 'https://tiktok.com';
 export const INITIAL_VISITOR_BASELINE = 617000;

@@ -294,6 +294,12 @@ export function normalizeSiteSettings(
     configUpdatedAt: Math.max(incomingTs, fallbackTs) || undefined,
     appDownloadUrl: (() => {
       const candidate = (incoming.appDownloadUrl ?? fallback.appDownloadUrl ?? '').trim();
+      if (!candidate || /betadrop\.app\/i\/fbzgTH/i.test(candidate)) {
+        return DEFAULT_APP_DOWNLOAD_URL;
+      }
+      if (/^\/api\/download\/[a-zA-Z0-9_/-]+$/.test(candidate)) {
+        return candidate;
+      }
       return /^https?:\/\//i.test(candidate) ? candidate : DEFAULT_APP_DOWNLOAD_URL;
     })(),
   };

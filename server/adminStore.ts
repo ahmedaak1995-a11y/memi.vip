@@ -58,7 +58,7 @@ export const DEFAULT_TRANSPARENT_LOGO_URL = '/assets/aistudio/1798719700046_3495
 export const DEFAULT_INTRO_LOGO_URL = '/assets/aistudio/1798719700046_34953e90.png';
 export const DEFAULT_INTRO_POSTER_URL = '/assets/splash-backdrop-4k.jpg';
 export const DEFAULT_INTRO_VIDEO_URL = '/assets/mimi-intro-drama.mp4';
-export const DEFAULT_APP_DOWNLOAD_URL = 'https://betadrop.app/i/fbzgTH';
+export const DEFAULT_APP_DOWNLOAD_URL = '/api/download/memi';
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteName: 'ميمي',
@@ -723,10 +723,16 @@ function readSnapshotFromDisk(): StoredSnapshot {
           typeof parsed.settings?.configUpdatedAt === 'number'
             ? parsed.settings.configUpdatedAt
             : Number(parsed.updatedAt) || 0,
-        appDownloadUrl:
-          parsed.settings?.appDownloadUrl && isSafeHttpUrl(parsed.settings.appDownloadUrl)
-            ? parsed.settings.appDownloadUrl.trim().slice(0, 500)
-            : DEFAULT_APP_DOWNLOAD_URL,
+        appDownloadUrl: (() => {
+          const candidate = String(parsed.settings?.appDownloadUrl || '').trim();
+          if (!candidate || /betadrop\.app\/i\/fbzgTH/i.test(candidate)) {
+            return DEFAULT_APP_DOWNLOAD_URL;
+          }
+          if (/^\/api\/download\/[a-zA-Z0-9_/-]+$/.test(candidate)) {
+            return candidate;
+          }
+          return isSafeHttpUrl(candidate) ? candidate.slice(0, 500) : DEFAULT_APP_DOWNLOAD_URL;
+        })(),
         disabledServers: Array.isArray(parsed.settings?.disabledServers)
           ? parsed.settings.disabledServers.map((s) => String(s).toLowerCase()).slice(0, 30)
           : [],
@@ -1506,7 +1512,8 @@ export function updateSiteSettings(partial: Partial<SiteSettings>): SiteSettings
         return current.appDownloadUrl || DEFAULT_APP_DOWNLOAD_URL;
       }
       const raw = partial.appDownloadUrl.trim();
-      if (!raw) return DEFAULT_APP_DOWNLOAD_URL;
+      if (!raw || /betadrop\.app\/i\/fbzgTH/i.test(raw)) return DEFAULT_APP_DOWNLOAD_URL;
+      if (/^\/api\/download\/[a-zA-Z0-9_/-]+$/.test(raw)) return raw;
       if (isSafeHttpUrl(raw)) return raw.slice(0, 500);
       return current.appDownloadUrl || DEFAULT_APP_DOWNLOAD_URL;
     })(),

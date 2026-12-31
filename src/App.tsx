@@ -18,7 +18,6 @@ import {
   Cloud,
   Crown,
   Download,
-  ExternalLink,
   Film,
   Headphones,
   Heart,
@@ -56,6 +55,7 @@ import {
   applyDeviceAttributes,
   detectDeviceProfile,
   formatVisitorCount,
+  shouldShowAppDownloadLink,
 } from './lib/deviceDetector.ts';
 import {
   clearStaleContentCaches,
@@ -121,6 +121,7 @@ import {
   persistReadNotifIds,
 } from './components/NotificationCenter.tsx';
 import {AdminDashboard} from './components/AdminDashboard.tsx';
+import {AppDownloadPage} from './components/AppDownloadPage.tsx';
 import {
   buildCatalogIndex,
   getEditionLabel,
@@ -327,6 +328,9 @@ export default function App() {
   const [embedTarget] = useState<string | null>(() => getEmbedTargetFromQuery());
   const isEmbedMode = Boolean(embedTarget);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isMimiAdminPath());
+  const [canShowAppDownload, setCanShowAppDownload] = useState<boolean>(() =>
+    shouldShowAppDownloadLink(detectDeviceProfile()),
+  );
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
     const cachedCfg = readCachedSiteConfig();
     return cachedCfg ? normalizeSiteSettings(cachedCfg, DEFAULT_SITE_SETTINGS) : DEFAULT_SITE_SETTINGS;
@@ -696,6 +700,7 @@ export default function App() {
     const syncDevice = () => {
       const profile = detectDeviceProfile();
       applyDeviceAttributes(profile);
+      setCanShowAppDownload(shouldShowAppDownloadLink(profile));
     };
     syncDevice();
     window.addEventListener('resize', syncDevice, {passive: true});
@@ -2096,9 +2101,9 @@ export default function App() {
             </nav>
 
             {/* Zone 3 (RTL Left):
-                - Mobile (< md): ONLY Search icon + Account icon
-                - Tablet (md..lg): Search + Account (Bell accessible inside Account menu or Desktop header)
-                - Desktop (lg+): Search + Bell + Account */}
+                - Mobile (< md): Search + App Download (Android/Desktop non-Safari) + Account
+                - Tablet (md..lg): Search + App Download (Android/Desktop non-Safari) + Account
+                - Desktop (lg+) & TV: Search + App Download (non-Safari) + Bell + Account */}
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               {(sc?.showSearchButton ?? true) && (
                 <button
@@ -2108,12 +2113,36 @@ export default function App() {
                     setSearchOpen(true);
                   }}
                   aria-label="البحث في المكتبة"
-                  className="tv-focusable inline-flex items-center justify-center md:justify-start gap-2 h-9 w-9 md:w-auto md:h-10 md:px-3.5 xl:w-[235px] 2xl:w-[265px] rounded-full bg-[#0E0D12]/90 hover:bg-[#191620] border border-white/[0.11] hover:border-[#FF2442]/55 backdrop-blur-xl text-zinc-200 hover:text-white transition-all shadow-[0_8px_24px_-10px_rgba(0,0,0,0.8)] cursor-pointer"
+                  className="tv-focusable inline-flex items-center justify-center md:justify-start gap-2 h-9 w-9 md:w-auto md:h-10 md:px-3.5 xl:w-[205px] 2xl:w-[240px] rounded-full bg-[#0E0D12]/90 hover:bg-[#191620] border border-white/[0.11] hover:border-[#FF2442]/55 backdrop-blur-xl text-zinc-200 hover:text-white transition-all shadow-[0_8px_24px_-10px_rgba(0,0,0,0.8)] cursor-pointer"
                 >
                   <Search className="w-4 h-4 text-[#FF2442] shrink-0" />
                   <span className="hidden md:inline text-[13px] font-medium truncate">
                     <span className="xl:hidden">بحث</span>
                     <span className="hidden xl:inline text-zinc-400">ابحث عن مسلسل أو فيلم...</span>
+                  </span>
+                </button>
+              )}
+
+              {canShowAppDownload && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMegaMenu(null);
+                    setSearchOpen(false);
+                    navigateTo({kind: 'download'});
+                  }}
+                  aria-label="تحميل التطبيق"
+                  title="تحميل تطبيق ميمي"
+                  className={`tv-focusable inline-flex items-center justify-center gap-1.5 h-9 w-9 md:w-auto md:h-10 md:px-3.5 rounded-full border backdrop-blur-xl text-[13px] font-bold transition-all shadow-[0_8px_24px_-10px_rgba(0,0,0,0.8)] cursor-pointer whitespace-nowrap ${
+                    view.kind === 'download'
+                      ? 'bg-[#FF2442] border-[#FF2442] text-white shadow-[0_8px_24px_-8px_rgba(255,36,66,0.75)]'
+                      : 'bg-[#FF2442]/14 hover:bg-[#FF2442]/24 border-[#FF2442]/45 hover:border-[#FF2442]/75 text-[#ff8fa3] hover:text-white'
+                  }`}
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline">
+                    <span className="xl:hidden">التطبيق</span>
+                    <span className="hidden xl:inline">تحميل التطبيق</span>
                   </span>
                 </button>
               )}
@@ -2126,9 +2155,11 @@ export default function App() {
                 </div>
               )}
 
-              <div className="hidden lg:inline-flex">
-                <PWAInstallButton variant="header" />
-              </div>
+              {!canShowAppDownload && (
+                <div className="hidden lg:inline-flex">
+                  <PWAInstallButton variant="header" />
+                </div>
+              )}
 
               <div className="flex items-center gap-1 p-0.5 md:p-1 rounded-full bg-[#0E0D12]/88 border border-white/[0.1] backdrop-blur-2xl saturate-150 shadow-[0_10px_28px_-12px_rgba(0,0,0,0.85)]">
                 {/* Notification Bell: Hidden on Mobile (< md) and compact Tablet bar; shown on Desktop (lg+) */}
@@ -2465,7 +2496,9 @@ export default function App() {
 
                 {[
                   {label: 'المفضلة', icon: Heart, onClick: () => navigateTo({kind: 'favorites'}), active: view.kind === 'favorites'},
-                  {label: 'تحميل التطبيق', icon: Download, onClick: () => navigateTo({kind: 'download'}), active: view.kind === 'download'},
+                  ...(canShowAppDownload
+                    ? [{label: 'تحميل التطبيق', icon: Download, onClick: () => navigateTo({kind: 'download'}), active: view.kind === 'download'}]
+                    : []),
                   {label: 'الدعم الفني 24/7', icon: Headphones, onClick: () => setSupportOpen(true), active: false},
                 ].map((item) => {
                   const Icon = item.icon;
@@ -2878,120 +2911,11 @@ export default function App() {
 
         {/* DOWNLOAD APP VIEW */}
         {view.kind === 'download' && (
-          <div
-            key="view-download"
-            className="animate-view-enter max-w-[1880px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-6"
-          >
-            <div className="flex items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={goBack}
-                  aria-label="رجوع"
-                  className="tv-focusable min-w-[42px] min-h-[42px] rounded-lg bg-[#11161d] border border-white/[0.08] flex items-center justify-center text-white hover:border-white/25 cursor-pointer"
-                >
-                  <ArrowRight className="w-5 h-5" />
-                </button>
-                <div>
-                  <h1 className="text-2xl sm:text-3xl font-bold text-white">
-                    تحميل تطبيق {siteSettings.siteName || 'ميمي'}
-                  </h1>
-                  <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
-                    النسخة الرسمية لأجهزة أندرويد والأجهزة اللوحية والتلفزيون الذكي
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="relative overflow-hidden rounded-2xl noir-surface p-7 sm:p-12 text-center space-y-6">
-
-              {/* Clickable Official Site Icon linking directly to BetaDrop download page */}
-              <div className="relative z-10 flex flex-col items-center gap-4">
-                <a
-                  href={
-                    /^https?:\/\//i.test((siteSettings.appDownloadUrl || '').trim())
-                      ? (siteSettings.appDownloadUrl || '').trim()
-                      : DEFAULT_APP_DOWNLOAD_URL
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="اضغط على أيقونة ميمي لفتح صفحة تحميل التطبيق"
-                  className="tv-focusable group relative rounded-[2rem] sm:rounded-[2.4rem] p-6 sm:p-8 bg-gradient-to-br from-[#2b0915] via-[#12060b] to-[#ff1f4b]/35 border border-[#ff1f4b]/45 shadow-[0_22px_60px_-10px_rgba(255,31,75,0.55)] transition-all duration-300 hover:scale-105 active:scale-95 overflow-hidden flex items-center justify-center"
-                >
-                  <img
-                    src={MIMI_HORIZONTAL_LOGO_URL}
-                    alt={siteSettings.siteName || 'ميمي'}
-                    className="h-16 sm:h-20 w-auto object-contain drop-shadow-[0_6px_22px_rgba(255,31,75,0.5)] block"
-                    referrerPolicy="no-referrer"
-                  />
-                  <span className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex flex-col items-center justify-center gap-1.5">
-                    <Download className="w-10 h-10 text-white opacity-0 group-hover:opacity-100 drop-shadow-xl transition-opacity" />
-                    <span className="text-xs font-extrabold text-white opacity-0 group-hover:opacity-100 transition-opacity">
-                      اضغط للتحميل
-                    </span>
-                  </span>
-                </a>
-
-                <div className="space-y-2 max-w-xl">
-                  <h2 className="text-xl sm:text-3xl font-extrabold text-white">
-                    اضغط على الأيقونة للتحميل المباشر
-                  </h2>
-                  <p className="text-sm sm:text-base text-zinc-300 leading-relaxed">
-                    ينقلك النقر على أيقونة {siteSettings.siteName || 'ميمي'} مباشرة إلى صفحة تنزيل التطبيق الرسمية، مع نفس المكتبة والمشغل والتحديث التلقائي لكل الحلقات والأفلام الجديدة.
-                  </p>
-                </div>
-
-                <a
-                  href={
-                    /^https?:\/\//i.test((siteSettings.appDownloadUrl || '').trim())
-                      ? (siteSettings.appDownloadUrl || '').trim()
-                      : DEFAULT_APP_DOWNLOAD_URL
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="tv-focusable btn-cinema-primary inline-flex items-center gap-2.5 min-h-[48px] px-8 py-3 rounded-full bg-gradient-to-l from-[#ff4d6d] via-[#ff1f4b] to-[#be123c] text-[#060305] font-extrabold text-sm sm:text-base shadow-[0_14px_36px_-8px_rgba(255,31,75,0.8)]"
-                >
-                  <Download className="w-5 h-5" />
-                  <span>فتح صفحة التحميل الآن</span>
-                  <ExternalLink className="w-4 h-4 opacity-85" />
-                </a>
-              </div>
-
-              <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 max-w-4xl mx-auto pt-4">
-                {[
-                  {
-                    icon: Smartphone,
-                    title: 'متوافق مع جميع الأجهزة',
-                    desc: 'هواتف أندرويد والأجهزة اللوحية وشاشات التلفزيون الذكية.',
-                  },
-                  {
-                    icon: RefreshCw,
-                    title: 'تحديث تلقائي مستمر',
-                    desc: 'كل حلقة أو فيلم يضاف للمنصة يظهر تلقائياً داخل التطبيق.',
-                  },
-                  {
-                    icon: Play,
-                    title: 'مشاهدة سريعة وجودة عالية',
-                    desc: 'نفس مشغل ميمي الاحترافي بدعم متعدد السيرفرات والدقات.',
-                  },
-                ].map((feat) => {
-                  const FeatIcon = feat.icon;
-                  return (
-                    <div
-                      key={feat.title}
-                      className="rounded-xl bg-[#1a0b12] border border-white/[0.08] p-4 sm:p-5 text-center space-y-2"
-                    >
-                      <div className="w-10 h-10 mx-auto rounded-lg bg-[#ff1f4b]/15 text-[#ff4d6d] flex items-center justify-center">
-                        <FeatIcon className="w-5 h-5" />
-                      </div>
-                      <h3 className="text-sm font-bold text-white">{feat.title}</h3>
-                      <p className="text-xs text-zinc-400 leading-relaxed">{feat.desc}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          <AppDownloadPage
+            siteName={siteSettings.siteName || 'ميمي'}
+            logoUrl={MIMI_HORIZONTAL_LOGO_URL}
+            onBack={goBack}
+          />
         )}
 
         {/* FULL LIVE SOURCE SECTION BROWSER (exact source sections & complete multi-page catalog) */}
