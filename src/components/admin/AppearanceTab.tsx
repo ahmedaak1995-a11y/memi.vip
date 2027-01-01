@@ -364,17 +364,7 @@ export function AppearanceTab({
               />
             </div>
           </div>
-          <label className="space-y-1.5 block">
-            <span className="text-xs font-medium text-zinc-400">رابط تحميل التطبيق</span>
-            <input
-              type="text"
-              dir="ltr"
-              value={settings.appDownloadUrl || ''}
-              onChange={(e) => updateField('appDownloadUrl', e.target.value)}
-              className={`${inputCls} font-mono text-xs`}
-            />
-          </label>
-          <label className="space-y-1.5 block">
+          <label className="space-y-1.5 block sm:col-span-2">
             <span className="text-xs font-medium text-zinc-400">نص حقوق التذييل</span>
             <input
               type="text"

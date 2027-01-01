@@ -331,6 +331,7 @@ export default function App() {
   const [canShowAppDownload, setCanShowAppDownload] = useState<boolean>(() =>
     shouldShowAppDownloadLink(detectDeviceProfile()),
   );
+  const [downloadHeaderAllowed, setDownloadHeaderAllowed] = useState<boolean>(true);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
     const cachedCfg = readCachedSiteConfig();
     return cachedCfg ? normalizeSiteSettings(cachedCfg, DEFAULT_SITE_SETTINGS) : DEFAULT_SITE_SETTINGS;
@@ -717,6 +718,29 @@ export default function App() {
       }
     };
   }, []);
+
+  // Sync download page visibility (enabled + showInHeader) from admin settings
+  useEffect(() => {
+    if (isAdminRoute || isEmbedMode) return;
+    let active = true;
+    const syncDownloadVisibility = () => {
+      fetch('/api/app-downloads/page', {cache: 'no-store'})
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!active || !data?.ok || !data.pageConfig) return;
+          setDownloadHeaderAllowed(
+            data.pageConfig.enabled !== false && data.pageConfig.showInHeader !== false,
+          );
+        })
+        .catch(() => {
+          // Keep current state silently
+        });
+    };
+    syncDownloadVisibility();
+    return () => {
+      active = false;
+    };
+  }, [isAdminRoute, isEmbedMode, view.kind]);
 
   // Real live visitor counter (617K+ baseline, increments per session)
   useEffect(() => {
@@ -2123,7 +2147,7 @@ export default function App() {
                 </button>
               )}
 
-              {canShowAppDownload && (
+              {canShowAppDownload && downloadHeaderAllowed && (sc?.showDownloadNav ?? true) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -2496,7 +2520,7 @@ export default function App() {
 
                 {[
                   {label: 'المفضلة', icon: Heart, onClick: () => navigateTo({kind: 'favorites'}), active: view.kind === 'favorites'},
-                  ...(canShowAppDownload
+                  ...(canShowAppDownload && downloadHeaderAllowed && (sc?.showDownloadNav ?? true)
                     ? [{label: 'تحميل التطبيق', icon: Download, onClick: () => navigateTo({kind: 'download'}), active: view.kind === 'download'}]
                     : []),
                   {label: 'الدعم الفني 24/7', icon: Headphones, onClick: () => setSupportOpen(true), active: false},

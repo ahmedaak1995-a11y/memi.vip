@@ -2,6 +2,7 @@ import {signInWithPopup, type User} from 'firebase/auth';
 import {
   ArrowRight,
   Clapperboard,
+  Download,
   Globe,
   LayoutDashboard,
   Lock,
@@ -29,6 +30,7 @@ import {auth, googleProvider} from '../lib/firebase.ts';
 import {AppearanceTab} from './admin/AppearanceTab.tsx';
 import {CommunitySupportTab} from './admin/CommunitySupportTab.tsx';
 import {ContentTab} from './admin/ContentTab.tsx';
+import {DownloadPageTab} from './admin/DownloadPageTab.tsx';
 import {OverviewTab} from './admin/OverviewTab.tsx';
 import {SecurityDatabaseTab} from './admin/SecurityDatabaseTab.tsx';
 import {SourcesServersTab} from './admin/SourcesServersTab.tsx';
@@ -53,6 +55,7 @@ const NAV_ITEMS: Array<{
 }> = [
   {id: 'overview', label: 'نظرة عامة', icon: LayoutDashboard},
   {id: 'appearance', label: 'المظهر والانترو', icon: Palette},
+  {id: 'download', label: 'صفحة التحميل', icon: Download},
   {id: 'content', label: 'المختارات والمحتوى', icon: Clapperboard},
   {id: 'sources', label: 'المصادر والسيرفرات', icon: Globe},
   {id: 'social', label: 'النشر التلقائي', icon: Share2},
@@ -670,6 +673,13 @@ export function AdminDashboard({
                   onChange={setSettingsDraft}
                   onSave={handleSaveSettings}
                   onNotify={notify}
+                />
+              )}
+
+              {activeSection === 'download' && (
+                <DownloadPageTab
+                  onNotify={notify}
+                  onExitToDownload={onExitAdmin}
                 />
               )}
 

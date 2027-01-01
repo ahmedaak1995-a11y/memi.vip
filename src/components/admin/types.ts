@@ -9,6 +9,7 @@ import type {
 export type AdminSectionId =
   | 'overview'
   | 'appearance'
+  | 'download'
   | 'content'
   | 'sources'
   | 'social'

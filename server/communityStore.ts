@@ -7,6 +7,13 @@ import type {
   SupportTicket,
   VisitorStats,
 } from '../src/types.ts';
+import {
+  DEFAULT_DOWNLOAD_PAGE_CONFIG,
+  cloneDefaultDownloadPageConfig,
+  type DownloadDeviceConfig,
+  type DownloadHighlightItem,
+  type DownloadPageConfig,
+} from '../src/lib/downloadPageConfig.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const COMMUNITY_FILE = path.join(DATA_DIR, 'community.json');
@@ -390,24 +397,21 @@ interface DownloadStatsStoreData {
 
 const downloadStatsStore: DownloadStatsStoreData = (() => {
   const loaded = readJson<Partial<DownloadStatsStoreData>>(DOWNLOAD_STATS_FILE, {});
-  const mobile = Math.max(
-    DOWNLOAD_BASELINE_PLATFORM.mobile,
-    Math.floor(Number(loaded.byPlatform?.mobile) || DOWNLOAD_BASELINE_PLATFORM.mobile),
-  );
-  const tablet = Math.max(
-    DOWNLOAD_BASELINE_PLATFORM.tablet,
-    Math.floor(Number(loaded.byPlatform?.tablet) || DOWNLOAD_BASELINE_PLATFORM.tablet),
-  );
-  const tv = Math.max(
-    DOWNLOAD_BASELINE_PLATFORM.tv,
-    Math.floor(Number(loaded.byPlatform?.tv) || DOWNLOAD_BASELINE_PLATFORM.tv),
-  );
-  const computedTotal = mobile + tablet + tv;
-  const totalDownloads = Math.max(
-    DOWNLOAD_BASELINE,
-    computedTotal,
-    Math.floor(Number(loaded.totalDownloads) || DOWNLOAD_BASELINE),
-  );
+  const readCount = (val: unknown, fallback: number) => {
+    const n = Math.floor(Number(val));
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const hasSaved = Boolean(loaded && loaded.byPlatform && typeof loaded.byPlatform === 'object');
+  const mobile = hasSaved
+    ? readCount(loaded.byPlatform?.mobile, DOWNLOAD_BASELINE_PLATFORM.mobile)
+    : DOWNLOAD_BASELINE_PLATFORM.mobile;
+  const tablet = hasSaved
+    ? readCount(loaded.byPlatform?.tablet, DOWNLOAD_BASELINE_PLATFORM.tablet)
+    : DOWNLOAD_BASELINE_PLATFORM.tablet;
+  const tv = hasSaved
+    ? readCount(loaded.byPlatform?.tv, DOWNLOAD_BASELINE_PLATFORM.tv)
+    : DOWNLOAD_BASELINE_PLATFORM.tv;
+  const totalDownloads = hasSaved ? mobile + tablet + tv : DOWNLOAD_BASELINE;
   return {
     totalDownloads,
     byPlatform: {mobile, tablet, tv},
@@ -416,7 +420,12 @@ const downloadStatsStore: DownloadStatsStoreData = (() => {
 })();
 
 export function getAppDownloadStats(): AppDownloadStats {
-  const total = Math.max(DOWNLOAD_BASELINE, downloadStatsStore.totalDownloads);
+  const total = Math.max(
+    0,
+    downloadStatsStore.byPlatform.mobile +
+      downloadStatsStore.byPlatform.tablet +
+      downloadStatsStore.byPlatform.tv,
+  );
   return {
     totalDownloads: total,
     displayCount: total.toLocaleString('en-US'),
@@ -429,7 +438,7 @@ export function recordAppDownload(platform: AppDownloadPlatform): AppDownloadSta
   const safePlatform: AppDownloadPlatform =
     platform === 'tablet' || platform === 'tv' ? platform : 'mobile';
   downloadStatsStore.byPlatform[safePlatform] =
-    Math.max(DOWNLOAD_BASELINE_PLATFORM[safePlatform], downloadStatsStore.byPlatform[safePlatform]) + 1;
+    Math.max(0, downloadStatsStore.byPlatform[safePlatform]) + 1;
   downloadStatsStore.totalDownloads =
     downloadStatsStore.byPlatform.mobile +
     downloadStatsStore.byPlatform.tablet +
@@ -438,4 +447,259 @@ export function recordAppDownload(platform: AppDownloadPlatform): AppDownloadSta
   atomicWriteJson(DOWNLOAD_STATS_FILE, downloadStatsStore);
   return getAppDownloadStats();
 }
+
+// ---------- Hidden APK Download Target Config (Server-Only, Never Exposed Publicly) ----------
+export const DEFAULT_HIDDEN_APK_URL = 'https://api.betadrop.app/api/guest/download/QsghJE';
+const DOWNLOAD_CONFIG_FILE = path.join(DATA_DIR, 'download-config.json');
+
+interface DownloadConfigStoreData {
+  targetUrl: string;
+  pageConfig?: DownloadPageConfig;
+  updatedAt: number;
+}
+
+function sanitizeImageUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim().slice(0, 800);
+  if (!s) return '';
+  if (/^\/(?!\/)[a-zA-Z0-9_./-]+$/.test(s)) return s;
+  if (isSafePublicHttpsUrl(s)) return s;
+  return '';
+}
+
+function sanitizeDeviceConfig(
+  raw: Partial<DownloadDeviceConfig> | undefined,
+  fallback: DownloadDeviceConfig,
+): DownloadDeviceConfig {
+  const steps = Array.isArray(raw?.steps) && raw.steps.length > 0
+    ? raw.steps.slice(0, 4).map((st, idx) => ({
+        num: sanitizePlainText(st?.num, 6) || String(idx + 1).padStart(2, '0'),
+        title: sanitizePlainText(st?.title, 120) || fallback.steps[idx]?.title || '',
+        detail: sanitizePlainText(st?.detail, 320) || fallback.steps[idx]?.detail || '',
+      }))
+    : fallback.steps.map((s) => ({...s}));
+
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : fallback.enabled,
+    title: sanitizePlainText(raw?.title, 80) || fallback.title,
+    shortLabel: sanitizePlainText(raw?.shortLabel, 40) || fallback.shortLabel,
+    subtitle: sanitizePlainText(raw?.subtitle, 260) || fallback.subtitle,
+    actionLabel: sanitizePlainText(raw?.actionLabel, 50) || fallback.actionLabel,
+    compatibility: sanitizePlainText(raw?.compatibility, 80) || fallback.compatibility,
+    steps,
+  };
+}
+
+function sanitizeDownloadPageConfig(raw: Partial<DownloadPageConfig> | undefined): DownloadPageConfig {
+  const def = cloneDefaultDownloadPageConfig();
+  if (!raw || typeof raw !== 'object') return def;
+
+  const highlights: DownloadHighlightItem[] =
+    Array.isArray(raw.highlights) && raw.highlights.length > 0
+      ? raw.highlights.slice(0, 6).map((item, idx) => ({
+          title: sanitizePlainText(item?.title, 80) || def.highlights[idx]?.title || '',
+          desc: sanitizePlainText(item?.desc, 260) || def.highlights[idx]?.desc || '',
+        }))
+      : def.highlights;
+
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : def.enabled,
+    showInHeader: typeof raw.showInHeader === 'boolean' ? raw.showInHeader : def.showInHeader,
+    badgeText: sanitizePlainText(raw.badgeText, 80) || def.badgeText,
+    pageTitle: sanitizePlainText(raw.pageTitle, 100) || def.pageTitle,
+    pageSubtitle: sanitizePlainText(raw.pageSubtitle, 200) || def.pageSubtitle,
+    heroTitle: sanitizePlainText(raw.heroTitle, 120) || def.heroTitle,
+    heroDescription: sanitizePlainText(raw.heroDescription, 420) || def.heroDescription,
+    ctaLabel: sanitizePlainText(raw.ctaLabel, 60) || def.ctaLabel,
+    secondaryCtaLabel: sanitizePlainText(raw.secondaryCtaLabel, 60) || def.secondaryCtaLabel,
+    metaStrip: sanitizePlainText(raw.metaStrip, 200) || def.metaStrip,
+    showCounter: typeof raw.showCounter === 'boolean' ? raw.showCounter : def.showCounter,
+    counterLabel: sanitizePlainText(raw.counterLabel, 140) || def.counterLabel,
+    showPlatformCounts:
+      typeof raw.showPlatformCounts === 'boolean' ? raw.showPlatformCounts : def.showPlatformCounts,
+    showShowcaseImage:
+      typeof raw.showShowcaseImage === 'boolean' ? raw.showShowcaseImage : def.showShowcaseImage,
+    showcaseImageUrl: sanitizeImageUrl(raw.showcaseImageUrl),
+    showInstallGuide:
+      typeof raw.showInstallGuide === 'boolean' ? raw.showInstallGuide : def.showInstallGuide,
+    showHighlights: typeof raw.showHighlights === 'boolean' ? raw.showHighlights : def.showHighlights,
+    showDownloadNotice:
+      typeof raw.showDownloadNotice === 'boolean' ? raw.showDownloadNotice : def.showDownloadNotice,
+    downloadNoticeText: sanitizePlainText(raw.downloadNoticeText, 260) || def.downloadNoticeText,
+    devices: {
+      mobile: sanitizeDeviceConfig(raw.devices?.mobile, def.devices.mobile),
+      tablet: sanitizeDeviceConfig(raw.devices?.tablet, def.devices.tablet),
+      tv: sanitizeDeviceConfig(raw.devices?.tv, def.devices.tv),
+    },
+    highlights,
+  };
+}
+
+export function isSafePublicHttpsUrl(rawUrl: string): boolean {
+  const candidate = String(rawUrl || '').trim();
+  if (!candidate || candidate.length > 1000) return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host || (!host.includes('.') && !host.includes(':'))) return false;
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      /^127\./.test(host) ||
+      /^0\./.test(host) ||
+      /^10\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+      /^(fc|fd|fe80|::ffff:)/i.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const downloadConfigStore: DownloadConfigStoreData = (() => {
+  const loaded = readJson<Partial<DownloadConfigStoreData>>(DOWNLOAD_CONFIG_FILE, {});
+  const loadedUrl = typeof loaded.targetUrl === 'string' ? loaded.targetUrl.trim() : '';
+  const validLoaded = loadedUrl && isSafePublicHttpsUrl(loadedUrl) ? loadedUrl : '';
+  return {
+    targetUrl: validLoaded || '',
+    pageConfig: loaded.pageConfig
+      ? sanitizeDownloadPageConfig(loaded.pageConfig)
+      : cloneDefaultDownloadPageConfig(),
+    updatedAt: Number(loaded.updatedAt) || 0,
+  };
+})();
+
+export function getHiddenDownloadConfig(): {
+  targetUrl: string;
+  defaultUrl: string;
+  source: 'admin' | 'env' | 'default';
+  updatedAt: number;
+} {
+  if (downloadConfigStore.targetUrl && isSafePublicHttpsUrl(downloadConfigStore.targetUrl)) {
+    return {
+      targetUrl: downloadConfigStore.targetUrl,
+      defaultUrl: DEFAULT_HIDDEN_APK_URL,
+      source: 'admin',
+      updatedAt: downloadConfigStore.updatedAt || Date.now(),
+    };
+  }
+  const envUrl = (process.env.MIMI_APK_URL || '').trim();
+  if (envUrl && isSafePublicHttpsUrl(envUrl)) {
+    return {
+      targetUrl: envUrl,
+      defaultUrl: DEFAULT_HIDDEN_APK_URL,
+      source: 'env',
+      updatedAt: downloadConfigStore.updatedAt || Date.now(),
+    };
+  }
+  return {
+    targetUrl: DEFAULT_HIDDEN_APK_URL,
+    defaultUrl: DEFAULT_HIDDEN_APK_URL,
+    source: 'default',
+    updatedAt: downloadConfigStore.updatedAt || Date.now(),
+  };
+}
+
+export function setHiddenDownloadUrl(rawUrl: string): {
+  ok: boolean;
+  error?: string;
+  config?: ReturnType<typeof getHiddenDownloadConfig>;
+} {
+  const trimmed = String(rawUrl || '').trim();
+  if (!isSafePublicHttpsUrl(trimmed)) {
+    return {
+      ok: false,
+      error: 'يرجى إدخال رابط HTTPS خارجي صحيح وآمن (بدون روابط محلية أو داخلية)',
+    };
+  }
+  downloadConfigStore.targetUrl = trimmed;
+  downloadConfigStore.updatedAt = Date.now();
+  atomicWriteJson(DOWNLOAD_CONFIG_FILE, downloadConfigStore);
+  return {ok: true, config: getHiddenDownloadConfig()};
+}
+
+export function resetHiddenDownloadUrl(): ReturnType<typeof getHiddenDownloadConfig> {
+  downloadConfigStore.targetUrl = '';
+  downloadConfigStore.updatedAt = Date.now();
+  atomicWriteJson(DOWNLOAD_CONFIG_FILE, downloadConfigStore);
+  return getHiddenDownloadConfig();
+}
+
+export function getDownloadPageConfig(): DownloadPageConfig {
+  return downloadConfigStore.pageConfig || DEFAULT_DOWNLOAD_PAGE_CONFIG;
+}
+
+export function updateDownloadPageConfig(
+  raw: Partial<DownloadPageConfig>,
+): DownloadPageConfig {
+  const current = getDownloadPageConfig();
+  const merged: Partial<DownloadPageConfig> = {
+    ...current,
+    ...raw,
+    devices: {
+      mobile: {...current.devices.mobile, ...(raw.devices?.mobile || {})},
+      tablet: {...current.devices.tablet, ...(raw.devices?.tablet || {})},
+      tv: {...current.devices.tv, ...(raw.devices?.tv || {})},
+    },
+    highlights: Array.isArray(raw.highlights) ? raw.highlights : current.highlights,
+  };
+  downloadConfigStore.pageConfig = sanitizeDownloadPageConfig(merged);
+  downloadConfigStore.updatedAt = Date.now();
+  atomicWriteJson(DOWNLOAD_CONFIG_FILE, downloadConfigStore);
+  return downloadConfigStore.pageConfig;
+}
+
+export function resetDownloadPageConfig(): DownloadPageConfig {
+  downloadConfigStore.pageConfig = cloneDefaultDownloadPageConfig();
+  downloadConfigStore.updatedAt = Date.now();
+  atomicWriteJson(DOWNLOAD_CONFIG_FILE, downloadConfigStore);
+  return downloadConfigStore.pageConfig;
+}
+
+export function setAppDownloadCounts(input: {
+  mobile?: number;
+  tablet?: number;
+  tv?: number;
+  reset?: boolean;
+}): AppDownloadStats {
+  if (input.reset) {
+    downloadStatsStore.byPlatform = {...DOWNLOAD_BASELINE_PLATFORM};
+  } else {
+    const cleanNum = (v: unknown, fallback: number) => {
+      const n = Math.floor(Number(v));
+      if (!Number.isFinite(n) || n < 0) return fallback;
+      return Math.min(999_999_999, n);
+    };
+    downloadStatsStore.byPlatform = {
+      mobile: cleanNum(input.mobile, downloadStatsStore.byPlatform.mobile),
+      tablet: cleanNum(input.tablet, downloadStatsStore.byPlatform.tablet),
+      tv: cleanNum(input.tv, downloadStatsStore.byPlatform.tv),
+    };
+  }
+  downloadStatsStore.totalDownloads =
+    downloadStatsStore.byPlatform.mobile +
+    downloadStatsStore.byPlatform.tablet +
+    downloadStatsStore.byPlatform.tv;
+  downloadStatsStore.lastUpdatedAt = Date.now();
+  atomicWriteJson(DOWNLOAD_STATS_FILE, downloadStatsStore);
+  return {
+    totalDownloads: downloadStatsStore.totalDownloads,
+    displayCount: downloadStatsStore.totalDownloads.toLocaleString('en-US'),
+    byPlatform: {...downloadStatsStore.byPlatform},
+    lastUpdatedAt: downloadStatsStore.lastUpdatedAt,
+  };
+}
+
+
 
