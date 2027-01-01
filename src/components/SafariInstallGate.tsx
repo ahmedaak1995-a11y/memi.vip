@@ -65,56 +65,61 @@ export function SafariInstallGate({
 
   const handleDirectInstall = useCallback(async () => {
     if (busy) return;
-    setBusy(true);
     setInstallHint(null);
-    try {
-      // 1. Native one-tap install prompt when supported by the browser
-      if (isInstallable) {
+
+    // 1. Native automatic one-tap install when supported by browser (Android / Chrome / Edge)
+    if (isInstallable) {
+      setBusy(true);
+      try {
         const accepted = await install();
         if (accepted) {
           handleEnterSite();
           return;
         }
+      } finally {
+        setBusy(false);
       }
+    }
 
-      // 2. Safari (iOS / iPadOS / macOS): directly open native Share sheet without any settings/guide page
-      const shareUrl = window.location.origin;
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        try {
-          setInstallHint(
-            isSafariDesktop
-              ? 'اختر «إضافة إلى Dock» من النافذة التي ظهرت لتثبيت التطبيق مباشرة.'
-              : 'اختر «إضافة إلى الشاشة الرئيسية» من النافذة التي ظهرت لتثبيت التطبيق مباشرة.',
-          );
-          await navigator.share({
-            title: siteName,
-            text: tagline,
-            url: shareUrl,
-          });
-          return;
-        } catch (err) {
-          // User closed the share sheet or browser rejected it; keep compact inline hint
-          const name = err instanceof Error ? err.name : '';
-          if (name === 'AbortError') {
-            setInstallHint(
-              isSafariDesktop
-                ? 'للتثبيت المباشر: اضغط مشاركة ← إضافة إلى Dock (أو ملف ← إضافة إلى Dock).'
-                : 'للتثبيت المباشر: اضغط أيقونة المشاركة بالأسفل ← إضافة إلى الشاشة الرئيسية.',
-            );
-            return;
-          }
-        }
-      }
-
-      // 3. Fallback inline hint (never redirects to a settings or multi-step guide page)
+    // 2. Safari (iOS / iPadOS / macOS): call native Share sheet immediately inside the tap gesture
+    // with zero intermediate guide or settings page. Apple Safari requires one final tap inside its
+    // system menu to confirm adding the icon to the Home Screen / Dock.
+    const shareUrl = window.location.origin;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      setBusy(true);
       setInstallHint(
         isSafariDesktop
-          ? 'من قائمة Safari بالأعلى اختر «ملف» ← «إضافة إلى Dock» للتثبيت مباشرة.'
-          : 'اضغط أيقونة المشاركة في Safari ثم «إضافة إلى الشاشة الرئيسية» للتثبيت مباشرة.',
+          ? 'اختر «إضافة إلى Dock» من نافذة سفاري لإكمال التثبيت على جهازك.'
+          : 'اختر «إضافة إلى الشاشة الرئيسية» من نافذة سفاري لإكمال التثبيت فوراً.',
       );
-    } finally {
-      setBusy(false);
+      try {
+        await navigator.share({
+          title: siteName,
+          text: tagline,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'AbortError') {
+          setInstallHint(
+            isSafariDesktop
+              ? 'لإكمال الإضافة: اضغط مشاركة ← إضافة إلى Dock (أو ملف ← إضافة إلى Dock).'
+              : 'لإكمال الإضافة: اضغط أيقونة المشاركة بالأسفل ← إضافة إلى الشاشة الرئيسية.',
+          );
+          return;
+        }
+      } finally {
+        setBusy(false);
+      }
     }
+
+    // 3. Fallback inline hint on older Safari without navigator.share
+    setInstallHint(
+      isSafariDesktop
+        ? 'من قائمة Safari بالأعلى اختر «ملف» ← «إضافة إلى Dock» لإضافة التطبيق.'
+        : 'اضغط أيقونة المشاركة في Safari ثم «إضافة إلى الشاشة الرئيسية» لإضافة التطبيق.',
+    );
   }, [busy, handleEnterSite, install, isInstallable, isSafariDesktop, siteName, tagline]);
 
   useEffect(() => {

@@ -227,7 +227,7 @@ export function CinemaPlayer({
         } catch {
           // Ignore if player unmounted
         }
-      }, 2000);
+      }, 3000);
     },
     [clearIdleTimer],
   );
@@ -585,7 +585,7 @@ export function CinemaPlayer({
             streamType="on-demand"
             load="eager"
             autoPlay={!isIos}
-            controlsDelay={2000}
+            controlsDelay={3000}
             hideControlsOnMouseLeave
             onProviderChange={handleProviderChange}
             onCanPlay={handleCanPlay}
@@ -637,6 +637,28 @@ export function CinemaPlayer({
               translations={ARABIC_VIDSTACK_TRANSLATIONS}
               colorScheme="dark"
             />
+
+            {/* Central translucent glass Play button shown whenever video is paused or awaiting first tap */}
+            {!isPlaying && !isBusy && !errorMsg && nextCountdown === null && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                <button
+                  type="button"
+                  aria-label="تشغيل الفيديو"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    try {
+                      void playerRef.current?.play();
+                      scheduleHideControls(true);
+                    } catch {
+                      // Ignore play interruption
+                    }
+                  }}
+                  className="pointer-events-auto group relative flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-black/25 hover:bg-[#ff2442]/70 border border-white/35 backdrop-blur-md shadow-[0_12px_40px_rgba(0,0,0,0.45)] transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer"
+                >
+                  <Play className="w-7 h-7 sm:w-8 sm:h-8 text-white fill-white translate-x-[2px] drop-shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform duration-200 group-hover:scale-110" />
+                </button>
+              </div>
+            )}
           </MediaPlayer>
         ) : activeStream && activeStream.mode === 'iframe' ? (
           <div className="relative w-full h-full bg-black">
@@ -743,7 +765,7 @@ export function CinemaPlayer({
 
       {/* Clean Server Switcher, Refresh & Native Player Control Strip */}
       {!isFullscreen && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#111016]/90 border border-white/[0.08]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#0e0d14]/55 backdrop-blur-xl border border-white/[0.08]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="text-xs font-semibold text-zinc-400 shrink-0 pl-1">
               السيرفرات:

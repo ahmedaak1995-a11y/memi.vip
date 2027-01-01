@@ -2929,25 +2929,33 @@ html[data-player-fs="true"] .animate-view-enter {
   --brand-color: #FF2442;
   --media-brand: #FF2442;
   --media-focus-ring-color: #FF2442;
-  --media-controls-color: #faf5f6;
+  --media-controls-color: #ffffff;
   --media-font-family: 'IBM Plex Sans Arabic', 'Alexandria', sans-serif;
   --video-bg: #000000;
   --video-brand: #FF2442;
   --video-focus-ring-color: #FF2442;
   --video-border-radius: 0px;
   --video-border: none;
-  --video-slider-track-bg: rgba(255, 255, 255, 0.24);
+  --video-controls-color: #ffffff;
+  --video-scrim-bg: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.34) 0%,
+    rgba(0, 0, 0, 0.12) 48%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  --video-slider-track-bg: rgba(255, 255, 255, 0.28);
   --video-slider-track-fill-bg: #FF2442;
-  --video-slider-track-progress-bg: rgba(255, 255, 255, 0.42);
+  --video-slider-track-progress-bg: rgba(255, 255, 255, 0.45);
   --video-slider-thumb-bg: #ffffff;
   --video-slider-thumb-border: 2px solid #FF2442;
-  --video-time-color: #faf5f6;
-  --video-menu-bg: rgba(14, 13, 18, 0.94);
-  --video-menu-border: 1px solid rgba(255, 255, 255, 0.12);
-  --video-menu-color: #faf5f6;
-  --video-menu-item-hover-bg: rgba(255, 36, 66, 0.18);
-  --video-tooltip-bg-color: rgba(14, 13, 18, 0.92);
-  --video-tooltip-color: #faf5f6;
+  --video-time-color: rgba(255, 255, 255, 0.95);
+  --video-button-hover-bg: rgba(255, 255, 255, 0.16);
+  --video-menu-bg: rgba(14, 13, 18, 0.58);
+  --video-menu-border: 1px solid rgba(255, 255, 255, 0.14);
+  --video-menu-color: #ffffff;
+  --video-menu-item-hover-bg: rgba(255, 36, 66, 0.22);
+  --video-tooltip-bg-color: rgba(14, 13, 18, 0.62);
+  --video-tooltip-color: #ffffff;
   direction: ltr;
   background-color: #000;
   width: 100%;
@@ -2961,15 +2969,41 @@ html[data-player-fs="true"] .animate-view-enter {
   background-color: #000;
 }
 
+.mimi-vidstack-player .vds-controls {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.28) 0%,
+    rgba(0, 0, 0, 0.08) 42%,
+    transparent 100%
+  ) !important;
+}
+
 .mimi-vidstack-player .vds-controls-group {
   font-family: 'IBM Plex Sans Arabic', 'Alexandria', sans-serif;
+  background: transparent !important;
+}
+
+.mimi-vidstack-player .vds-controls-group:last-child {
+  margin: 0 8px 8px;
+  padding: 5px 10px;
+  border-radius: 14px;
+  background: rgba(10, 10, 14, 0.22) !important;
+  backdrop-filter: blur(10px) saturate(135%);
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mimi-vidstack-player .vds-button,
+.mimi-vidstack-player .vds-time {
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.5));
 }
 
 .mimi-vidstack-player .vds-menu-items {
   direction: rtl;
   text-align: right;
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
 .mimi-player-shell[data-mimi-idle="true"] {
@@ -2982,12 +3016,12 @@ html[data-player-fs="true"] .animate-view-enter {
 .mimi-player-shell[data-mimi-idle="true"] [data-part="controls"] {
   opacity: 0 !important;
   pointer-events: none !important;
-  transition: opacity 260ms ease !important;
+  transition: opacity 320ms ease !important;
 }
 
 .mimi-player-shell[data-mimi-idle="false"] .vds-controls,
 .mimi-player-shell[data-mimi-idle="false"] [data-part="controls"] {
-  transition: opacity 180ms ease;
+  transition: opacity 200ms ease;
 }
 
 /* ============================================================
