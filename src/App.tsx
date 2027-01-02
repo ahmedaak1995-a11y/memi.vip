@@ -139,6 +139,13 @@ import {SeriesDetailView} from './components/SeriesDetailView.tsx';
 import {SupportModal} from './components/SupportModal.tsx';
 import {useNativeHistoryBack} from './hooks/useNativeHistoryBack.ts';
 import {useTvSpatialNavigation} from './hooks/useTvSpatialNavigation.ts';
+import {
+  buildPathForView,
+  parseInitialRoute,
+  slugMatchesTitle,
+  slugPartiallyMatchesTitle,
+  titleToCleanSlug,
+} from './lib/slugs.ts';
 import {auth, signInWithGoogle, signOutAccount} from './lib/firebase.ts';
 import {
   ensureUserProfile,
@@ -352,9 +359,26 @@ export default function App() {
   });
   const introPlayedOnceRef = useRef<boolean>(introDone);
   const [siteRevealActive, setSiteRevealActive] = useState<boolean>(false);
+  const initialRouteRef = useRef(
+    typeof window !== 'undefined' && !isMimiAdminPath() && !getEmbedTargetFromQuery()
+      ? parseInitialRoute(window.location.pathname)
+      : {type: 'home' as const},
+  );
+  const pendingSlugRef = useRef<string | null>(
+    initialRouteRef.current.type === 'work-slug' ? initialRouteRef.current.slug : null,
+  );
+  const slugSearchAttemptedRef = useRef<boolean>(false);
+
   const [view, setView] = useState<ViewState>(() => {
     const target = getEmbedTargetFromQuery();
-    return target ? {kind: 'watch', url: target} : {kind: 'home'};
+    if (target) return {kind: 'watch', url: target};
+    const r = initialRouteRef.current;
+    if (r.type === 'favorites') return {kind: 'favorites'};
+    if (r.type === 'download') return {kind: 'download'};
+    if (r.type === 'catalog') return {kind: 'catalog', category: r.category, title: r.title, page: 1};
+    if (r.type === 'section') return {kind: 'section', group: r.group, sectionId: r.sectionId};
+    if (r.type === 'actor') return {kind: 'actor', name: r.name};
+    return {kind: 'home'};
   });
   const [historyStack, setHistoryStack] = useState<ViewState[]>([]);
 
@@ -809,6 +833,135 @@ export default function App() {
       void fetchHome();
     }
   }, [fetchSiteConfig, fetchHome, isAdminRoute, isEmbedMode]);
+
+  // Resolve direct deep-link Arabic work slugs (e.g. /المنظمة or /فاطمة-الحلقة-26)
+  useEffect(() => {
+    if (isAdminRoute || isEmbedMode) return;
+    const slug = pendingSlugRef.current;
+    if (!slug) return;
+
+    const allItems: MediaItem[] = homeData
+      ? [
+          ...(homeData.featured || []),
+          ...(homeData.allSeries || []),
+          ...(homeData.movies || []),
+          ...(homeData.completedSeries || []),
+          ...(homeData.latestEpisodes || []),
+          ...((homeData.customSections || []).flatMap((s) => s.items || [])),
+        ]
+      : [];
+
+    const exact = allItems.find((item) => item?.title && slugMatchesTitle(slug, item.title));
+    if (exact) {
+      pendingSlugRef.current = null;
+      setIntroDone(true);
+      setView(
+        exact.type === 'series'
+          ? {kind: 'series', url: exact.url, fallbackItem: exact}
+          : {kind: 'watch', url: exact.url, fallbackItem: exact},
+      );
+      return;
+    }
+
+    const partial = allItems.find((item) => item?.title && slugPartiallyMatchesTitle(slug, item.title));
+    if (partial) {
+      pendingSlugRef.current = null;
+      setIntroDone(true);
+      setView(
+        partial.type === 'series'
+          ? {kind: 'series', url: partial.url, fallbackItem: partial}
+          : {kind: 'watch', url: partial.url, fallbackItem: partial},
+      );
+      return;
+    }
+
+    if (homeLoading || slugSearchAttemptedRef.current) return;
+    slugSearchAttemptedRef.current = true;
+    const query = slug.replace(/-/g, ' ').trim();
+    if (!query) {
+      pendingSlugRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    void fetch(`/api/search?q=${encodeURIComponent(query)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: {items?: MediaItem[]} | null) => {
+        if (cancelled) return;
+        const results = Array.isArray(data?.items) ? data.items : [];
+        const match =
+          results.find((item) => slugMatchesTitle(slug, item.title)) ||
+          results.find((item) => slugPartiallyMatchesTitle(slug, item.title)) ||
+          results[0];
+        pendingSlugRef.current = null;
+        if (match) {
+          setIntroDone(true);
+          setView(
+            match.type === 'series'
+              ? {kind: 'series', url: match.url, fallbackItem: match}
+              : {kind: 'watch', url: match.url, fallbackItem: match},
+          );
+        }
+      })
+      .catch(() => {
+        pendingSlugRef.current = null;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [homeData, homeLoading, isAdminRoute, isEmbedMode]);
+
+  // Keep browser address bar & document.title synced with clean Arabic slugs (e.g. /المنظمة)
+  useEffect(() => {
+    if (typeof window === 'undefined' || isAdminRoute || isEmbedMode) return;
+    // Wait until initial deep-link slug finishes resolving so we don't flash "/"
+    if (pendingSlugRef.current && view.kind === 'home') return;
+
+    const brandName = siteSettings.siteName || 'ميمي';
+    const activeWorkTitle =
+      view.kind === 'series'
+        ? seriesDetail && seriesDetail.url === view.url
+          ? seriesDetail.title
+          : view.fallbackItem?.title
+        : view.kind === 'watch'
+          ? watchDetail && watchDetail.url === view.url
+            ? watchDetail.title
+            : view.fallbackItem?.title
+          : undefined;
+
+    const targetPath = buildPathForView(
+      view.kind === 'series' || view.kind === 'watch'
+        ? {kind: view.kind, url: view.url, fallbackTitle: view.fallbackItem?.title}
+        : view,
+      activeWorkTitle,
+    );
+
+    if (targetPath && targetPath !== window.location.pathname) {
+      try {
+        // Preserve history sentinel state used by native Android/iOS swipe back
+        window.history.replaceState(window.history.state, '', targetPath);
+      } catch {
+        // Ignore restricted history environments
+      }
+    }
+
+    const pageTitle =
+      view.kind === 'home'
+        ? `${brandName} | عالم المسلسلات والأفلام`
+        : view.kind === 'favorites'
+          ? `قائمتي | ${brandName}`
+          : view.kind === 'download'
+            ? `تحميل التطبيق | ${brandName}`
+            : view.kind === 'catalog'
+              ? `${view.title} | ${brandName}`
+              : view.kind === 'actor'
+                ? `${view.name} | ${brandName}`
+                : activeWorkTitle
+                  ? `${titleToCleanSlug(activeWorkTitle).replace(/-/g, ' ') || activeWorkTitle} | ${brandName}`
+                  : `${brandName} | عالم المسلسلات والأفلام`;
+    document.title = pageTitle;
+  }, [isAdminRoute, isEmbedMode, view, seriesDetail, watchDetail, siteSettings.siteName]);
 
   // Autonomous 25-second background refresh aligned with shooflive.vip server sync + SSE
   useEffect(() => {
