@@ -202,6 +202,12 @@ export function CinemaPlayer({
   const triedFailoverKeysRef = useRef<Set<string>>(new Set());
   const networkRetryCountRef = useRef<number>(0);
   const mediaRetryCountRef = useRef<number>(0);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const seekRippleTimerRef = useRef<number | null>(null);
+  const lastBackdropTapRef = useRef<{time: number; side: 'left' | 'right' | 'center'}>({
+    time: 0,
+    side: 'center',
+  });
 
   // Capture initial resume time strictly ONCE per episode (never re-trigger stream reload on progress updates)
   const normalizedEpisodeUrl = (episodeUrl || '').trim().replace(/\/+$/, '');
@@ -247,6 +253,9 @@ export function CinemaPlayer({
   ]);
   const [selectedQualityIdx, setSelectedQualityIdx] = useState(-1);
   const [activeHeight, setActiveHeight] = useState<number>(1080);
+  const [seekFeedback, setSeekFeedback] = useState<{side: 'left' | 'right'; total: number} | null>(
+    null,
+  );
 
   // Keep live wall clock updated every 30s
   useEffect(() => {
@@ -320,7 +329,11 @@ export function CinemaPlayer({
   }, [scheduleHideControls]);
 
   useEffect(() => {
-    return () => clearIdleTimer();
+    return () => {
+      clearIdleTimer();
+      if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
+      if (seekRippleTimerRef.current !== null) window.clearTimeout(seekRippleTimerRef.current);
+    };
   }, [clearIdleTimer]);
 
   useEffect(() => {
@@ -1116,7 +1129,7 @@ export function CinemaPlayer({
               />
             )}
 
-            {/* Click/double-click backdrop surface to toggle controls or fullscreen */}
+            {/* Click / double-tap backdrop: right double-tap +10s, left double-tap -10s, center double-tap fullscreen, single tap toggles controls */}
             <button
               type="button"
               aria-label={isPlaying ? 'إظهار أو إخفاء عناصر التحكم' : 'تشغيل'}
@@ -1126,19 +1139,78 @@ export function CinemaPlayer({
                   setOpenMenu('none');
                   return;
                 }
-                if (chromeShown && isPlaying) {
-                  clearIdleTimer();
-                  setControlsVisible(false);
-                } else {
-                  wakeControls();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+                const side: 'left' | 'right' | 'center' =
+                  relX >= 0.62 ? 'right' : relX <= 0.38 ? 'left' : 'center';
+                const now = Date.now();
+                const prev = lastBackdropTapRef.current;
+
+                const toggleControlsNow = () => {
+                  if (chromeShown && isPlaying) {
+                    clearIdleTimer();
+                    setControlsVisible(false);
+                  } else {
+                    wakeControls();
+                  }
+                };
+
+                if (now - prev.time <= 300 && prev.side === side) {
+                  if (singleTapTimerRef.current !== null) {
+                    window.clearTimeout(singleTapTimerRef.current);
+                    singleTapTimerRef.current = null;
+                  }
+                  if (side === 'center') {
+                    lastBackdropTapRef.current = {time: 0, side: 'center'};
+                    void toggleFullscreen();
+                    return;
+                  }
+                  lastBackdropTapRef.current = {time: now, side};
+                  const delta = side === 'right' ? 10 : -10;
+                  seekBy(delta);
+                  setSeekFeedback((cur) => ({
+                    side,
+                    total: cur && cur.side === side ? cur.total + 10 : 10,
+                  }));
+                  if (seekRippleTimerRef.current !== null) {
+                    window.clearTimeout(seekRippleTimerRef.current);
+                  }
+                  seekRippleTimerRef.current = window.setTimeout(() => {
+                    setSeekFeedback(null);
+                  }, 650);
+                  return;
                 }
-              }}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                void toggleFullscreen();
+
+                lastBackdropTapRef.current = {time: now, side};
+                if (singleTapTimerRef.current !== null) {
+                  window.clearTimeout(singleTapTimerRef.current);
+                }
+                singleTapTimerRef.current = window.setTimeout(() => {
+                  singleTapTimerRef.current = null;
+                  toggleControlsNow();
+                }, 220);
               }}
               className="touch-manipulation absolute inset-0 z-10 w-full h-full bg-transparent border-0 cursor-pointer"
             />
+
+            {/* Double-tap seek visual feedback pill (-10s left / +10s right) */}
+            {seekFeedback && (
+              <div
+                dir="ltr"
+                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-30 flex flex-col items-center justify-center gap-1 w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white shadow-2xl ${
+                  seekFeedback.side === 'right' ? 'right-[10%] sm:right-[14%]' : 'left-[10%] sm:left-[14%]'
+                }`}
+              >
+                {seekFeedback.side === 'right' ? (
+                  <RotateCw className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
+                ) : (
+                  <RotateCcw className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
+                )}
+                <span className="text-xs sm:text-sm font-bold font-mono tabular-nums">
+                  {seekFeedback.side === 'right' ? `+${seekFeedback.total}` : `-${seekFeedback.total}`}s
+                </span>
+              </div>
+            )}
 
             {/* Buffering spinner */}
             {isBuffering && !errorMsg && (
