@@ -3262,6 +3262,13 @@ export default function App() {
                   coverCycleMs={siteSettings.playerCoverCycleMs || 3600}
                   coverSecondaryEnabled={siteSettings.playerCoverSecondaryEnabled ?? false}
                   coverSecondaryCorner={siteSettings.playerCoverSecondaryCorner || 'top-left'}
+                  onBack={() =>
+                    navigateTo(
+                      watchDetail?.seriesUrl
+                        ? {kind: 'series', url: watchDetail.seriesUrl}
+                        : {kind: 'home'},
+                    )
+                  }
                   onNextEpisode={() => {
                     if (watchDetail?.nextEpisode) handleOpenMedia(watchDetail.nextEpisode);
                   }}

@@ -102,17 +102,28 @@ export function LatestEpisodesShowcase({
                 }`}
               >
                 {imgSrc && (
-                  <img
-                    src={imgSrc}
-                    alt={ep.title}
-                    referrerPolicy="no-referrer"
-                    loading={idx < 4 ? 'eager' : 'lazy'}
-                    decoding="async"
-                    className="w-full h-full object-cover object-[50%_20%] transition-transform duration-500 group-hover:scale-105"
-                  />
+                  <>
+                    <img
+                      src={imgSrc}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      loading={idx < 4 ? 'eager' : 'lazy'}
+                      decoding="async"
+                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover blur-xl scale-110 opacity-45 brightness-75"
+                    />
+                    <img
+                      src={imgSrc}
+                      alt={ep.title}
+                      referrerPolicy="no-referrer"
+                      loading={idx < 4 ? 'eager' : 'lazy'}
+                      decoding="async"
+                      className="relative w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]"
+                    />
+                  </>
                 )}
 
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0A090C]/90 via-[#0A090C]/16 to-transparent" />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0A090C]/90 via-[#0A090C]/12 to-transparent" />
 
                 <span className="absolute top-2.5 left-2.5 inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#FF2442] text-white text-[10.5px] font-extrabold shadow-[0_4px_12px_rgba(255,36,66,0.55)]">
                   جديد

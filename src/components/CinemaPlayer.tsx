@@ -11,17 +11,23 @@ import {
   type MediaProviderAdapter,
 } from '@vidstack/react';
 import {
-  DefaultVideoLayout,
-  defaultLayoutIcons,
-  type DefaultLayoutTranslations,
-} from '@vidstack/react/player/layouts/default';
-import {
   AlertCircle,
+  Captions,
+  ChevronLeft,
+  Info,
+  Maximize,
+  Minimize,
+  Pause,
   Play,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   SkipForward,
   Smartphone,
   Tv,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   LogoTextConfig,
@@ -71,69 +77,14 @@ interface CinemaPlayerProps {
   logoY?: number;
   logoScalePct?: number;
   logoRotation?: number;
+  onBack?: () => void;
   onNextEpisode?: () => void;
   onRefreshServers?: () => void;
   onProgress?: (currentTime: number, duration: number) => void;
 }
 
-const ARABIC_VIDSTACK_TRANSLATIONS: DefaultLayoutTranslations = {
-  'Caption Styles': 'تنسيق الترجمة',
-  'Captions look like this': 'هكذا ستبدو الترجمة',
-  'Closed-Captions Off': 'إيقاف الترجمة',
-  'Closed-Captions On': 'تفعيل الترجمة',
-  'Connected': 'متصل',
-  'Connecting': 'جاري الاتصال',
-  'Continue': 'متابعة',
-  'Default': 'افتراضي',
-  'Disabled': 'معطل',
-  'Disconnected': 'غير متصل',
-  'Display Background': 'خلفية العرض',
-  'Download': 'تحميل',
-  'Enter Fullscreen': 'ملء الشاشة',
-  'Enter PiP': 'صورة داخل صورة',
-  'Exit Fullscreen': 'الخروج من ملء الشاشة',
-  'Exit PiP': 'إغلاق صورة داخل صورة',
-  'Font': 'الخط',
-  'Fullscreen': 'ملء الشاشة',
-  'Google Cast': 'البث على التلفاز',
-  'Keyboard Animations': 'حركات لوحة المفاتيح',
-  'LIVE': 'مباشر',
-  'Loop': 'تكرار',
-  'Mute': 'كتم الصوت',
-  'Normal': 'عادي',
-  'Off': 'إيقاف',
-  'Opacity': 'الشفافية',
-  'Pause': 'إيقاف مؤقت',
-  'PiP': 'صورة داخل صورة',
-  'Play': 'تشغيل',
-  'Playback': 'التشغيل',
-  'Quality': 'الجودة',
-  'Replay': 'إعادة التشغيل',
-  'Reset': 'إعادة ضبط',
-  'Seek': 'تقديم / ترجيع',
-  'Seek Backward': 'رجوع 10 ثوانٍ',
-  'Seek Forward': 'تقديم 10 ثوانٍ',
-  'Settings': 'الإعدادات',
-  'Skip To Live': 'الانتقال للبث المباشر',
-  'Speed': 'السرعة',
-  'Text': 'النص',
-  'Text Background': 'خلفية النص',
-  'Track': 'المسار',
-  'Unmute': 'تشغيل الصوت',
-  'Volume': 'مستوى الصوت',
-  Accessibility: 'سهولة الوصول',
-  AirPlay: 'AirPlay',
-  Announcements: 'الإشعارات الصوتية',
-  Audio: 'الصوت',
-  Auto: 'تلقائي',
-  Boost: 'تقوية الصوت',
-  Captions: 'الترجمة',
-  Chapters: 'الفصول',
-  Color: 'اللون',
-  Family: 'الخط',
-  Size: 'الحجم',
-  Shadow: 'الظل',
-};
+const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0];
+const AUTO_HIDE_MS = 3000;
 
 function detectIosTouchDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -146,6 +97,48 @@ function detectIosTouchDevice(): boolean {
 
 function getStreamSourceKey(stream: ResolvedStream, useProxy: boolean): string {
   return `${stream.mode}:${useProxy && stream.proxyUrl ? stream.proxyUrl : stream.url}`;
+}
+
+function formatClockTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatWallClock(): string {
+  const now = new Date();
+  let hours = now.getHours();
+  const minutes = String(now.getMinutes()).padStart(2, '0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12;
+  if (hours === 0) hours = 12;
+  return `${hours}:${minutes} ${ampm}`;
+}
+
+function normalizeQualityLabel(height?: number, raw?: string): {short: string; full: string} {
+  if (height && height >= 2000) return {short: '4K', full: '2160p | 4K'};
+  if (height && height >= 1400) return {short: '1440p', full: '1440p | QHD'};
+  if (height && height >= 1000) return {short: '1080p', full: '1080p | FHD'};
+  if (height && height >= 680) return {short: '720p', full: '720p | HD'};
+  if (height && height >= 440) return {short: '480p', full: '480p | SD'};
+  if (height && height > 0) return {short: `${height}p`, full: `${height}p`};
+  const clean = (raw || '').trim();
+  if (/1080/i.test(clean)) return {short: '1080p', full: '1080p | FHD'};
+  if (/720/i.test(clean)) return {short: '720p', full: '720p | HD'};
+  if (/4k|2160/i.test(clean)) return {short: '4K', full: '2160p | 4K'};
+  return {short: '1080p', full: '1080p | FHD'};
+}
+
+interface QualityOption {
+  index: number; // -1 for Auto
+  label: string;
+  height: number;
 }
 
 export function CinemaPlayer({
@@ -172,6 +165,7 @@ export function CinemaPlayer({
   logoY = 6,
   logoScalePct = 7.5,
   logoRotation = 0,
+  onBack,
   onNextEpisode,
   onRefreshServers,
   onProgress,
@@ -181,9 +175,12 @@ export function CinemaPlayer({
   const idleTimerRef = useRef<number | null>(null);
   const progressReportRef = useRef<number>(0);
   const hasRestoredTimeRef = useRef<boolean>(false);
+  const triedFailoverKeysRef = useRef<Set<string>>(new Set());
+
   const isIos = useMemo(() => detectIosTouchDevice(), []);
   const hasAndroidBridge = useMemo(() => Boolean(getMedia3Bridge()), []);
 
+  // Streams & resolution state
   const [streams, setStreams] = useState<ResolvedStream[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [useProxyFallback, setUseProxyFallback] = useState(false);
@@ -191,10 +188,37 @@ export function CinemaPlayer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+
+  // Player UI state synced with Vidstack
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [controlsIdle, setControlsIdle] = useState(false);
-  const triedFailoverKeysRef = useRef<Set<string>>(new Set());
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [isMuted, setIsMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [isSeeking, setIsSeeking] = useState(false);
+  const [seekPreviewTime, setSeekPreviewTime] = useState(0);
+
+  // Floating bars / popovers / clock
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [openMenu, setOpenMenu] = useState<'none' | 'quality' | 'servers' | 'info' | 'cc'>('none');
+  const [clockText, setClockText] = useState<string>(() => formatWallClock());
+  const [captionsEnabled, setCaptionsEnabled] = useState(true);
+  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([
+    {index: -1, label: 'تلقائي (HD)', height: 1080},
+  ]);
+  const [selectedQualityIdx, setSelectedQualityIdx] = useState(-1);
+  const [activeHeight, setActiveHeight] = useState<number>(1080);
+
+  // Keep live wall clock updated every 30s
+  useEffect(() => {
+    setClockText(formatWallClock());
+    const id = window.setInterval(() => setClockText(formatWallClock()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const clearIdleTimer = useCallback(() => {
     if (idleTimerRef.current !== null) {
@@ -210,35 +234,19 @@ export function CinemaPlayer({
         playingOverride !== undefined
           ? playingOverride
           : Boolean(playerRef.current && !playerRef.current.paused);
-      if (!currentlyPlaying) {
-        setControlsIdle(false);
+      if (!currentlyPlaying || openMenu !== 'none' || isSeeking) {
+        setControlsVisible(true);
         return;
       }
       idleTimerRef.current = window.setTimeout(() => {
-        const wrap = playerWrapRef.current;
-        const menuOpen = Boolean(wrap?.querySelector('[data-open][role="menu"], [data-open][role="dialog"], .vds-menu-items[data-open]'));
-        if (menuOpen) {
-          scheduleHideControls(true);
-          return;
-        }
-        setControlsIdle(true);
-        try {
-          playerRef.current?.controls?.hide(0);
-        } catch {
-          // Ignore if player unmounted
-        }
-      }, 3000);
+        setControlsVisible(false);
+      }, AUTO_HIDE_MS);
     },
-    [clearIdleTimer],
+    [clearIdleTimer, openMenu, isSeeking],
   );
 
   const wakeControls = useCallback(() => {
-    setControlsIdle(false);
-    try {
-      playerRef.current?.controls?.show(0);
-    } catch {
-      // Ignore if player unmounted
-    }
+    setControlsVisible(true);
     scheduleHideControls();
   }, [scheduleHideControls]);
 
@@ -247,13 +255,13 @@ export function CinemaPlayer({
   }, [clearIdleTimer]);
 
   useEffect(() => {
-    if (isPlaying) {
+    if (isPlaying && openMenu === 'none' && !isSeeking) {
       scheduleHideControls(true);
     } else {
       clearIdleTimer();
-      setControlsIdle(false);
+      setControlsVisible(true);
     }
-  }, [isPlaying, scheduleHideControls, clearIdleTimer]);
+  }, [isPlaying, openMenu, isSeeking, scheduleHideControls, clearIdleTimer]);
 
   // Install silent anti-popup playback shield once
   useEffect(() => {
@@ -269,6 +277,11 @@ export function CinemaPlayer({
     setErrorMsg(null);
     setUseProxyFallback(false);
     setActiveIndex(0);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
+    setIsPlaying(false);
+    setControlsVisible(true);
 
     if (!episodeUrl) {
       setStreams([]);
@@ -278,7 +291,6 @@ export function CinemaPlayer({
     const loadAllStreams = async () => {
       setLoadingStreams(true);
       try {
-        // 1. Primary unified resolver (auto-discovers & resolves all 3iskk.xyz / 3isko.com servers)
         const qs = new URLSearchParams({url: episodeUrl});
         if (reloadTick > 0) qs.set('refresh', '1');
         const res = await fetch(`/api/resolve-unified?${qs.toString()}`);
@@ -295,7 +307,6 @@ export function CinemaPlayer({
           }
         }
 
-        // 2. Fallback: resolve servers array individually if provided
         if (servers && servers.length > 0) {
           const settled = await Promise.allSettled(
             servers.slice(0, 6).map(async (srv) => {
@@ -342,32 +353,24 @@ export function CinemaPlayer({
 
   const activeStream = streams[activeIndex] || null;
 
-  // Compute actual playback source for Vidstack
   const vidstackSrc = useMemo(() => {
     if (!activeStream) return null;
     if (activeStream.mode === 'hls') {
       const target =
         useProxyFallback && activeStream.proxyUrl ? activeStream.proxyUrl : activeStream.url;
       if (!target) return null;
-      return {
-        src: target,
-        type: 'application/x-mpegurl' as const,
-      };
+      return {src: target, type: 'application/x-mpegurl' as const};
     }
     if (activeStream.mode === 'mp4') {
       const target = activeStream.url || activeStream.proxyUrl || '';
       if (!target) return null;
-      return {
-        src: target,
-        type: 'video/mp4' as const,
-      };
+      return {src: target, type: 'video/mp4' as const};
     }
     return null;
   }, [activeStream, useProxyFallback]);
 
   const activeSourceKey = activeStream ? getStreamSourceKey(activeStream, useProxyFallback) : '';
 
-  // Configure Vidstack HLS.js provider for smooth adaptive playback on Web, Mobile, Android & TV
   const handleProviderChange = useCallback((provider: MediaProviderAdapter | null) => {
     if (isHLSProvider(provider)) {
       provider.config = {
@@ -385,14 +388,10 @@ export function CinemaPlayer({
     }
   }, []);
 
-  // Automatic HLS direct -> proxy fallback, then automatic next-server failover
   const handlePlaybackError = useCallback(() => {
     if (!activeStream) return;
-    if (activeSourceKey) {
-      triedFailoverKeysRef.current.add(activeSourceKey);
-    }
+    if (activeSourceKey) triedFailoverKeysRef.current.add(activeSourceKey);
 
-    // Step 1: If HLS direct failed and proxyUrl exists, flip to proxy seamlessly
     if (activeStream.mode === 'hls' && !useProxyFallback && activeStream.proxyUrl) {
       const proxyKey = getStreamSourceKey(activeStream, true);
       if (!triedFailoverKeysRef.current.has(proxyKey)) {
@@ -402,7 +401,6 @@ export function CinemaPlayer({
       }
     }
 
-    // Step 2: Advance to next untried stream server automatically
     for (let i = 0; i < streams.length; i++) {
       const cand = streams[i];
       const preferProxy = Boolean(cand.preferProxy && cand.proxyUrl);
@@ -418,35 +416,79 @@ export function CinemaPlayer({
     setErrorMsg('تعذر تشغيل السيرفر الحالي، جرّب سيرفر آخر أو أعد تحميل السيرفرات.');
   }, [activeSourceKey, activeStream, streams, useProxyFallback]);
 
-  // Restore saved watch position once media can play
   const handleCanPlay = useCallback(() => {
     setErrorMsg(null);
-    if (!hasRestoredTimeRef.current && initialTime > 12 && playerRef.current) {
+    setIsBuffering(false);
+    const p = playerRef.current;
+    if (p) {
+      if (Number.isFinite(p.duration) && p.duration > 0) setDuration(p.duration);
+      setVolume(Number.isFinite(p.volume) ? p.volume : 1);
+      setIsMuted(Boolean(p.muted));
+      setPlaybackRate(Number.isFinite(p.playbackRate) ? p.playbackRate : 1);
       try {
-        playerRef.current.currentTime = initialTime;
-        hasRestoredTimeRef.current = true;
+        const list = p.qualities;
+        if (list && list.length > 0) {
+          const opts: QualityOption[] = [{index: -1, label: 'تلقائي (Auto)', height: activeHeight}];
+          for (let i = 0; i < list.length; i++) {
+            const q = list[i];
+            if (q && q.height) {
+              opts.push({index: i, label: `${q.height}p`, height: q.height});
+            }
+          }
+          // Deduplicate & sort descending
+          const seen = new Set<number>();
+          const cleaned = opts.filter((o) => {
+            if (o.index === -1) return true;
+            if (seen.has(o.height)) return false;
+            seen.add(o.height);
+            return true;
+          });
+          setQualityOptions(cleaned);
+          const maxH = cleaned
+            .filter((o) => o.index !== -1)
+            .reduce((acc, o) => Math.max(acc, o.height), 0);
+          if (maxH > 0) setActiveHeight(maxH);
+        }
       } catch {
-        // Ignore seek race conditions
+        // Ignore if provider lacks qualities API
       }
     }
-  }, [initialTime]);
+    if (!hasRestoredTimeRef.current && initialTime > 12 && p) {
+      try {
+        p.currentTime = initialTime;
+        hasRestoredTimeRef.current = true;
+      } catch {
+        // Ignore seek race
+      }
+    }
+  }, [initialTime, activeHeight]);
 
-  // Report watch progress throttled to every ~4 seconds
   const handleTimeUpdate = useCallback(() => {
-    const player = playerRef.current;
-    if (!player || !onProgress) return;
+    const p = playerRef.current;
+    if (!p) return;
+    const cur = Number(p.currentTime) || 0;
+    const dur = Number(p.duration) || 0;
+    if (!isSeeking) setCurrentTime(cur);
+    if (dur > 0) setDuration(dur);
+    try {
+      const b = p.state.bufferedEnd;
+      if (Number.isFinite(b)) setBufferedEnd(b);
+    } catch {
+      // ignore
+    }
+
+    if (!onProgress) return;
     const now = Date.now();
     if (now - progressReportRef.current < 4000) return;
-    const current = Number(player.currentTime) || 0;
-    const duration = Number(player.duration) || 0;
-    if (current > 1 && duration > 10) {
+    if (cur > 1 && dur > 10) {
       progressReportRef.current = now;
-      onProgress(current, duration);
+      onProgress(cur, dur);
     }
-  }, [onProgress]);
+  }, [onProgress, isSeeking]);
 
-  // Auto-play next episode countdown on completion
   const handleEnded = useCallback(() => {
+    setIsPlaying(false);
+    setControlsVisible(true);
     if (hasNextEpisode && autoPlayNext && onNextEpisode) {
       setNextCountdown(6);
     }
@@ -459,11 +501,146 @@ export function CinemaPlayer({
       onNextEpisode?.();
       return;
     }
-    const timer = window.setTimeout(() => setNextCountdown((c) => (c === null ? null : c - 1)), 1000);
+    const timer = window.setTimeout(
+      () => setNextCountdown((c) => (c === null ? null : c - 1)),
+      1000,
+    );
     return () => window.clearTimeout(timer);
   }, [nextCountdown, onNextEpisode]);
 
-  // Launch Native Android Media3 ExoPlayer when running inside the Android app wrapper
+  // Transport Actions
+  const togglePlay = useCallback(() => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      if (p.paused) {
+        void p.play();
+        scheduleHideControls(true);
+      } else {
+        p.pause();
+        setControlsVisible(true);
+        clearIdleTimer();
+      }
+    } catch {
+      // ignore
+    }
+  }, [scheduleHideControls, clearIdleTimer]);
+
+  const seekBy = useCallback(
+    (delta: number) => {
+      const p = playerRef.current;
+      if (!p) return;
+      const dur = Number(p.duration) || duration || 0;
+      const next = Math.max(0, Math.min(dur > 0 ? dur : Infinity, (Number(p.currentTime) || 0) + delta));
+      try {
+        p.currentTime = next;
+        setCurrentTime(next);
+      } catch {
+        // ignore
+      }
+      wakeControls();
+    },
+    [duration, wakeControls],
+  );
+
+  const toggleMute = useCallback(() => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      p.muted = !p.muted;
+      setIsMuted(Boolean(p.muted));
+    } catch {
+      // ignore
+    }
+    wakeControls();
+  }, [wakeControls]);
+
+  const handleVolumeSlider = useCallback(
+    (nextVol: number) => {
+      const v = Math.max(0, Math.min(1, nextVol));
+      const p = playerRef.current;
+      if (p) {
+        try {
+          p.volume = v;
+          p.muted = v <= 0.01;
+        } catch {
+          // ignore
+        }
+      }
+      setVolume(v);
+      setIsMuted(v <= 0.01);
+      wakeControls();
+    },
+    [wakeControls],
+  );
+
+  const cycleSpeed = useCallback(() => {
+    const idx = SPEED_OPTIONS.findIndex((s) => Math.abs(s - playbackRate) < 0.05);
+    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
+    const p = playerRef.current;
+    if (p) {
+      try {
+        p.playbackRate = next;
+      } catch {
+        // ignore
+      }
+    }
+    setPlaybackRate(next);
+    wakeControls();
+  }, [playbackRate, wakeControls]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const p = playerRef.current;
+    const wrap = playerWrapRef.current;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+        return;
+      }
+      if (p && !p.state.fullscreen) {
+        await p.enterFullscreen();
+        return;
+      }
+      if (p && p.state.fullscreen) {
+        await p.exitFullscreen();
+        return;
+      }
+      if (wrap?.requestFullscreen) {
+        await wrap.requestFullscreen();
+        setIsFullscreen(true);
+      }
+    } catch {
+      if (wrap?.requestFullscreen && !document.fullscreenElement) {
+        void wrap.requestFullscreen().catch(() => {});
+      }
+    }
+    wakeControls();
+  }, [wakeControls]);
+
+  const handleSelectQuality = useCallback(
+    (opt: QualityOption) => {
+      setSelectedQualityIdx(opt.index);
+      if (opt.height > 0) setActiveHeight(opt.height);
+      const p = playerRef.current;
+      if (p) {
+        try {
+          if (opt.index === -1) {
+            p.qualities.autoSelect();
+          } else {
+            const q = p.qualities[opt.index];
+            if (q) q.selected = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      setOpenMenu('none');
+      wakeControls();
+    },
+    [wakeControls],
+  );
+
   const handleLaunchAndroidNative = useCallback(() => {
     if (!activeStream || streams.length === 0) return;
     stopAllWebMedia();
@@ -526,8 +703,10 @@ export function CinemaPlayer({
       setErrorMsg(null);
       setActiveIndex(idx);
       setUseProxyFallback(Boolean(next.preferProxy && next.proxyUrl));
+      setOpenMenu('none');
+      wakeControls();
     },
-    [streams],
+    [streams, wakeControls],
   );
 
   const handleRefresh = useCallback(() => {
@@ -536,43 +715,80 @@ export function CinemaPlayer({
     onRefreshServers?.();
   }, [onRefreshServers]);
 
+  const handleBackAction = useCallback(() => {
+    if (isFullscreen || document.fullscreenElement) {
+      void toggleFullscreen();
+      return;
+    }
+    if (onBack) {
+      onBack();
+      return;
+    }
+    window.history.back();
+  }, [isFullscreen, onBack, toggleFullscreen]);
+
+  // Keyboard shortcuts when player shell is focused
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L') {
+        e.preventDefault();
+        seekBy(10);
+      } else if (e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        seekBy(-10);
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        toggleMute();
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        void toggleFullscreen();
+      } else if (e.key === 'Escape') {
+        if (openMenu !== 'none') setOpenMenu('none');
+      } else {
+        wakeControls();
+      }
+    },
+    [openMenu, seekBy, toggleFullscreen, toggleMute, togglePlay, wakeControls],
+  );
+
   const isBusy = externalLoading || loadingStreams;
   const resolvedLogoSrc =
     (logoUrl || '').includes('1798719700046_34953e90') || !logoUrl
       ? DEFAULT_PLAYER_LOGO_URL
       : logoUrl;
 
+  const displayTime = isSeeking ? seekPreviewTime : currentTime;
+  const progressPct = duration > 0 ? Math.max(0, Math.min(100, (displayTime / duration) * 100)) : 0;
+  const bufferedPct = duration > 0 ? Math.max(0, Math.min(100, (bufferedEnd / duration) * 100)) : 0;
+  const qualityBadge = normalizeQualityLabel(activeHeight, activeStream?.quality);
+  const chromeShown = controlsVisible || !isPlaying || openMenu !== 'none' || isSeeking;
+  const effectiveVolume = isMuted ? 0 : volume;
+
   return (
     <div dir="rtl" className="w-full flex flex-col gap-3">
-      {/* Main Vidstack Cinema Player Frame */}
+      {/* Main Frosted-Glass Cinema Player Frame matching attached reference */}
       <div
         ref={playerWrapRef}
-        data-mimi-idle={controlsIdle && isPlaying ? 'true' : 'false'}
+        tabIndex={0}
+        data-mimi-idle={!chromeShown && isPlaying ? 'true' : 'false'}
         onPointerMove={wakeControls}
-        onPointerDown={wakeControls}
+        onPointerDown={() => {
+          if (openMenu !== 'none') return;
+          wakeControls();
+        }}
         onTouchStart={wakeControls}
-        onKeyDown={wakeControls}
+        onKeyDown={handleKeyDown}
         onMouseLeave={() => {
-          if (isPlaying) {
+          if (isPlaying && openMenu === 'none' && !isSeeking) {
             clearIdleTimer();
-            setControlsIdle(true);
-            try {
-              playerRef.current?.controls?.hide(0);
-            } catch {
-              // ignore
-            }
+            setControlsVisible(false);
           }
         }}
-        className="mimi-player-shell relative w-full aspect-video rounded-2xl overflow-hidden bg-[#050406] ring-1 ring-white/10 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85)]"
-        style={
-          {
-            '--video-brand': '#ff2442',
-            '--video-focus-ring-color': '#ff2442',
-            '--video-border-radius': '16px',
-            '--video-slider-track-height': '4px',
-            '--video-slider-thumb-size': '14px',
-          } as React.CSSProperties
-        }
+        className="mimi-player-shell relative w-full aspect-video rounded-2xl overflow-hidden bg-[#050406] ring-1 ring-white/12 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88)] focus:outline-none select-none"
       >
         {activeStream && activeStream.mode !== 'iframe' && vidstackSrc ? (
           <MediaPlayer
@@ -585,18 +801,34 @@ export function CinemaPlayer({
             streamType="on-demand"
             load="eager"
             autoPlay={!isIos}
-            controlsDelay={3000}
-            hideControlsOnMouseLeave
+            controls={false}
             onProviderChange={handleProviderChange}
             onCanPlay={handleCanPlay}
+            onWaiting={() => setIsBuffering(true)}
+            onPlaying={() => {
+              setIsBuffering(false);
+              setIsPlaying(true);
+              scheduleHideControls(true);
+            }}
             onPlay={() => {
               setIsPlaying(true);
               scheduleHideControls(true);
             }}
             onPause={() => {
               setIsPlaying(false);
-              setControlsIdle(false);
+              setIsBuffering(false);
+              setControlsVisible(true);
               clearIdleTimer();
+            }}
+            onDurationChange={(d) => {
+              if (Number.isFinite(d) && d > 0) setDuration(d);
+            }}
+            onVolumeChange={({volume: v, muted: m}) => {
+              if (Number.isFinite(v)) setVolume(v);
+              setIsMuted(Boolean(m));
+            }}
+            onRateChange={(r) => {
+              if (Number.isFinite(r) && r > 0) setPlaybackRate(r);
             }}
             onTimeUpdate={handleTimeUpdate}
             onEnded={handleEnded}
@@ -607,14 +839,14 @@ export function CinemaPlayer({
             <MediaProvider>
               {poster && (
                 <Poster
-                  className="vds-poster object-cover w-full h-full"
+                  className="vds-poster object-contain w-full h-full bg-black"
                   src={poster}
                   alt={title}
                 />
               )}
             </MediaProvider>
 
-            {/* Frameless transparent white MEMI.VIP watermark logo pinned cleanly inside player */}
+            {/* Watermark logo cleanly pinned inside video frame */}
             {showWatermark && (
               <PlayerWatermark
                 visible
@@ -632,33 +864,528 @@ export function CinemaPlayer({
               />
             )}
 
-            <DefaultVideoLayout
-              icons={defaultLayoutIcons}
-              translations={ARABIC_VIDSTACK_TRANSLATIONS}
-              colorScheme="dark"
+            {/* Click/double-click backdrop surface to toggle controls or play/pause */}
+            <button
+              type="button"
+              aria-label={isPlaying ? 'إظهار أو إخفاء عناصر التحكم' : 'تشغيل'}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (openMenu !== 'none') {
+                  setOpenMenu('none');
+                  return;
+                }
+                if (chromeShown && isPlaying) {
+                  clearIdleTimer();
+                  setControlsVisible(false);
+                } else {
+                  wakeControls();
+                }
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                void toggleFullscreen();
+              }}
+              className="absolute inset-0 z-10 w-full h-full bg-transparent border-0 cursor-pointer"
             />
 
-            {/* Central translucent glass Play button shown whenever video is paused or awaiting first tap */}
-            {!isPlaying && !isBusy && !errorMsg && nextCountdown === null && (
+            {/* Buffering spinner */}
+            {isBuffering && (
               <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                <div className="w-12 h-12 rounded-full border-2 border-white/20 border-t-[#ff2442] animate-spin" />
+              </div>
+            )}
+
+            {/* Subtle top & bottom translucent edge scrims */}
+            <div
+              className={`pointer-events-none absolute inset-x-0 top-0 h-24 z-20 bg-gradient-to-b from-black/45 to-transparent transition-opacity duration-300 ${
+                chromeShown ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+            <div
+              className={`pointer-events-none absolute inset-x-0 bottom-0 h-32 z-20 bg-gradient-to-t from-black/55 to-transparent transition-opacity duration-300 ${
+                chromeShown ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+
+            {/* TOP FLOATING FROSTED GLASS CAPSULE (matches screenshot top bar) */}
+            <div
+              dir="ltr"
+              className={`absolute top-2.5 sm:top-4 inset-x-2.5 sm:inset-x-4 z-30 transition-all duration-300 ${
+                chromeShown
+                  ? 'opacity-100 translate-y-0 pointer-events-auto'
+                  : 'opacity-0 -translate-y-2 pointer-events-none'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 px-2.5 sm:px-4 h-10 sm:h-11 rounded-xl sm:rounded-2xl bg-[#101014]/48 backdrop-blur-xl border border-white/[0.16] shadow-[0_8px_28px_rgba(0,0,0,0.42)]">
+                {/* Left: Back arrow + Episode Title */}
+                <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    aria-label="رجوع"
+                    onClick={handleBackAction}
+                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-white/15 flex items-center justify-center text-white/95 transition-colors cursor-pointer shrink-0"
+                  >
+                    <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+                  </button>
+                  <span
+                    dir="rtl"
+                    className="text-[11px] sm:text-[13px] font-semibold text-white/95 truncate max-w-[46vw] sm:max-w-[48%]"
+                    title={title}
+                  >
+                    {title || 'مشغل ميمي'}
+                  </span>
+                </div>
+
+                {/* Right: CC, Quality Badge, Speed, Volume, Info, Divider, Live Clock */}
+                <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label="الترجمة"
+                    onClick={() => {
+                      setCaptionsEnabled((c) => !c);
+                      setOpenMenu((m) => (m === 'cc' ? 'none' : 'cc'));
+                      wakeControls();
+                    }}
+                    className={`hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors cursor-pointer ${
+                      captionsEnabled ? 'text-white hover:bg-white/15' : 'text-white/50 hover:bg-white/10'
+                    }`}
+                  >
+                    <Captions className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu((m) => (m === 'quality' ? 'none' : 'quality'));
+                      wakeControls();
+                    }}
+                    className="px-1.5 sm:px-2 py-0.5 rounded-md border border-white/45 text-[10px] sm:text-[11px] font-bold text-white/95 hover:bg-white/15 transition-colors cursor-pointer font-mono"
+                  >
+                    {qualityBadge.short}
+                  </button>
+
+                  <button
+                    type="button"
+                    title="سرعة التشغيل"
+                    onClick={cycleSpeed}
+                    className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-semibold text-white/95 hover:bg-white/15 transition-colors cursor-pointer font-mono"
+                  >
+                    {playbackRate.toFixed(playbackRate % 1 === 0 ? 1 : 2)}x
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={isMuted ? 'تشغيل الصوت' : 'كتم الصوت'}
+                    onClick={toggleMute}
+                    className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg text-white/95 hover:bg-white/15 transition-colors cursor-pointer"
+                  >
+                    {isMuted || effectiveVolume <= 0.01 ? (
+                      <VolumeX className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label="معلومات العرض"
+                    onClick={() => {
+                      setOpenMenu((m) => (m === 'info' ? 'none' : 'info'));
+                      wakeControls();
+                    }}
+                    className="hidden md:inline-flex items-center justify-center w-7 h-7 rounded-lg text-white/95 hover:bg-white/15 transition-colors cursor-pointer"
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+
+                  <span className="hidden md:block w-px h-4 bg-white/25 mx-0.5" />
+
+                  <span className="hidden md:inline text-[11px] font-medium text-white/90 font-mono tabular-nums">
+                    {clockText}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Info / CC Lightweight Glass Popover */}
+            {openMenu === 'info' && (
+              <div
+                dir="rtl"
+                className="absolute top-16 right-4 z-40 w-64 rounded-2xl bg-[#101014]/82 backdrop-blur-xl border border-white/15 p-3.5 shadow-2xl space-y-1.5 text-right"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-white">تفاصيل البث</span>
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu('none')}
+                    className="text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-zinc-200 line-clamp-2">{title}</p>
+                <p className="text-[10.5px] text-zinc-400">
+                  السيرفر الحالي: سيرفر {activeIndex + 1} · {activeStream.mode.toUpperCase()}
+                </p>
+                <p className="text-[10.5px] text-zinc-400">الجودة: {qualityBadge.full}</p>
+              </div>
+            )}
+
+            {openMenu === 'cc' && (
+              <div
+                dir="rtl"
+                className="absolute top-16 right-4 z-40 w-52 rounded-2xl bg-[#101014]/82 backdrop-blur-xl border border-white/15 p-3 shadow-2xl space-y-1.5 text-right"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">الترجمة واللغة</span>
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu('none')}
+                    className="text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-zinc-300">
+                  {captionsEnabled ? 'الترجمة العربية مدمجة ومفعّلة.' : 'تم إيقاف عرض الترجمة.'}
+                </p>
+              </div>
+            )}
+
+            {/* CENTER TRANSLUCENT CIRCULAR PLAY / PAUSE BUTTON (matches screenshot) */}
+            {!isBuffering && !errorMsg && nextCountdown === null && (
+              <div
+                className={`pointer-events-none absolute inset-0 z-25 flex items-center justify-center transition-all duration-300 ${
+                  chromeShown || !isPlaying ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
+                }`}
+              >
                 <button
                   type="button"
-                  aria-label="تشغيل الفيديو"
+                  aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل الفيديو'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    try {
-                      void playerRef.current?.play();
-                      scheduleHideControls(true);
-                    } catch {
-                      // Ignore play interruption
-                    }
+                    togglePlay();
                   }}
-                  className="pointer-events-auto group relative flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-black/25 hover:bg-[#ff2442]/70 border border-white/35 backdrop-blur-md shadow-[0_12px_40px_rgba(0,0,0,0.45)] transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer"
+                  className="pointer-events-auto group relative flex items-center justify-center w-14 h-14 sm:w-20 sm:h-20 rounded-full bg-black/38 hover:bg-black/52 border-[1.5px] border-white/45 backdrop-blur-md shadow-[0_12px_40px_rgba(0,0,0,0.5)] transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer"
                 >
-                  <Play className="w-7 h-7 sm:w-8 sm:h-8 text-white fill-white translate-x-[2px] drop-shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform duration-200 group-hover:scale-110" />
+                  {/* Subtle top-right glossy ring arc accent matching screenshot */}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-[1.5px] rounded-full border-2 border-transparent border-t-white/85 border-r-white/45"
+                  />
+                  {isPlaying ? (
+                    <Pause className="w-6 h-6 sm:w-8 sm:h-8 text-white fill-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.55)]" />
+                  ) : (
+                    <Play className="w-6 h-6 sm:w-8 sm:h-8 text-white fill-white translate-x-[2px] drop-shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform duration-200 group-hover:scale-110" />
+                  )}
                 </button>
               </div>
             )}
+
+            {/* FLOATING NEXT EPISODE PILL (bottom-right above control capsule, matches screenshot) */}
+            {hasNextEpisode && onNextEpisode && nextEpisodeTitle && (
+              <div
+                dir="rtl"
+                className={`absolute bottom-[82px] sm:bottom-[94px] right-2.5 sm:right-4 z-30 transition-all duration-300 ${
+                  chromeShown
+                    ? 'opacity-100 translate-y-0 pointer-events-auto'
+                    : 'opacity-0 translate-y-2 pointer-events-none'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={onNextEpisode}
+                  className="max-w-[68vw] sm:max-w-xs truncate px-3 sm:px-3.5 py-1.5 rounded-xl bg-[#101014]/56 hover:bg-[#ff2442]/75 backdrop-blur-lg border border-white/[0.16] text-[10.5px] sm:text-xs font-medium text-white/95 shadow-lg transition-colors cursor-pointer"
+                >
+                  التالي: {nextEpisodeTitle}
+                </button>
+              </div>
+            )}
+
+            {/* Quality Picker Popover */}
+            {openMenu === 'quality' && (
+              <div
+                dir="rtl"
+                className="absolute bottom-[86px] sm:bottom-[98px] right-4 sm:right-20 z-40 min-w-[145px] rounded-2xl bg-[#101014]/88 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl space-y-0.5"
+              >
+                {qualityOptions.map((opt) => (
+                  <button
+                    key={opt.index}
+                    type="button"
+                    onClick={() => handleSelectQuality(opt)}
+                    className={`w-full text-right px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                      selectedQualityIdx === opt.index
+                        ? 'bg-[#ff2442] text-white'
+                        : 'text-zinc-200 hover:bg-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Server / Language Switcher Popover */}
+            {openMenu === 'servers' && (
+              <div
+                dir="rtl"
+                className="absolute bottom-[86px] sm:bottom-[98px] right-4 sm:right-12 z-40 min-w-[180px] rounded-2xl bg-[#101014]/88 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl space-y-1"
+              >
+                <p className="px-2.5 pt-1 text-[10px] font-bold text-zinc-400">اختيار السيرفر</p>
+                {streams.map((srv, idx) => (
+                  <button
+                    key={`${srv.name}-${idx}`}
+                    type="button"
+                    onClick={() => handleSelectServer(idx)}
+                    className={`w-full text-right px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                      idx === activeIndex
+                        ? 'bg-[#ff2442] text-white'
+                        : 'text-zinc-200 hover:bg-white/10'
+                    }`}
+                  >
+                    سيرفر {idx + 1} · {srv.mode === 'hls' ? 'HD' : srv.mode === 'mp4' ? 'MP4' : 'مدمج'}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* BOTTOM FLOATING FROSTED GLASS CAPSULE (matches screenshot bottom bar) */}
+            <div
+              dir="ltr"
+              className={`absolute bottom-2.5 sm:bottom-4 inset-x-2.5 sm:inset-x-4 z-30 transition-all duration-300 ${
+                chromeShown
+                  ? 'opacity-100 translate-y-0 pointer-events-auto'
+                  : 'opacity-0 translate-y-3 pointer-events-none'
+              }`}
+            >
+              <div className="rounded-xl sm:rounded-2xl bg-[#101014]/52 backdrop-blur-xl border border-white/[0.16] shadow-[0_12px_36px_rgba(0,0,0,0.5)] px-3 sm:px-5 pt-2 pb-2 sm:pt-2.5 sm:pb-2.5 space-y-1.5 sm:space-y-2">
+                {/* Row 1: Scrubber Track with Elapsed Time Left & Duration Right */}
+                <div className="flex items-center gap-2.5 sm:gap-3">
+                  <span className="text-[10px] sm:text-[11px] font-medium text-white/90 font-mono tabular-nums min-w-[34px] sm:min-w-[42px] text-left">
+                    {formatClockTime(displayTime)}
+                  </span>
+
+                  <div className="relative flex-1 h-5 flex items-center group cursor-pointer">
+                    {/* Background Track */}
+                    <div className="w-full h-[3px] sm:h-[3.5px] rounded-full bg-white/25 overflow-hidden relative">
+                      {/* Buffered Bar */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
+                        style={{width: `${bufferedPct}%`}}
+                      />
+                      {/* Crimson Progress Fill */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-[#ff2442] rounded-full"
+                        style={{width: `${progressPct}%`}}
+                      />
+                    </div>
+                    {/* Glowing Crimson Thumb Knob */}
+                    <div
+                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-[#ff2442] ring-4 ring-[#ff2442]/30 shadow-[0_0_12px_rgba(255,36,66,0.9)] transition-transform group-hover:scale-110"
+                      style={{left: `${progressPct}%`}}
+                    />
+                    <input
+                      type="range"
+                      aria-label="تقديم أو ترجيع الفيديو"
+                      min={0}
+                      max={duration > 0 ? duration : 100}
+                      step={0.5}
+                      value={displayTime}
+                      onPointerDown={() => {
+                        setIsSeeking(true);
+                        setSeekPreviewTime(currentTime);
+                      }}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setSeekPreviewTime(val);
+                        setCurrentTime(val);
+                      }}
+                      onPointerUp={(e) => {
+                        const val = Number((e.target as HTMLInputElement).value);
+                        setIsSeeking(false);
+                        if (playerRef.current && Number.isFinite(val)) {
+                          try {
+                            playerRef.current.currentTime = val;
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        scheduleHideControls();
+                      }}
+                      onTouchEnd={() => {
+                        setIsSeeking(false);
+                        if (playerRef.current && Number.isFinite(seekPreviewTime)) {
+                          try {
+                            playerRef.current.currentTime = seekPreviewTime;
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        scheduleHideControls();
+                      }}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    />
+                  </div>
+
+                  <span className="text-[10px] sm:text-[11px] font-medium text-white/90 font-mono tabular-nums min-w-[38px] sm:min-w-[46px] text-right">
+                    {formatClockTime(duration)}
+                  </span>
+                </div>
+
+                {/* Row 2: Bottom Controls Bar */}
+                <div className="flex items-center justify-between gap-2">
+                  {/* Left Controls Cluster */}
+                  <div className="flex items-center gap-2 sm:gap-3.5">
+                    <button
+                      type="button"
+                      aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+                      onClick={togglePlay}
+                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-4 h-4 sm:w-[18px] sm:h-[18px] fill-current" />
+                      ) : (
+                        <Play className="w-4 h-4 sm:w-[18px] sm:h-[18px] fill-current translate-x-[1px]" />
+                      )}
+                    </button>
+
+                    {/* Rewind 10s */}
+                    <button
+                      type="button"
+                      aria-label="رجوع 10 ثوانٍ"
+                      onClick={() => seekBy(-10)}
+                      className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+                      <span className="absolute text-[7px] sm:text-[7.5px] font-bold font-mono mt-[1.5px]">
+                        10
+                      </span>
+                    </button>
+
+                    {/* Forward 10s */}
+                    <button
+                      type="button"
+                      aria-label="تقديم 10 ثوانٍ"
+                      onClick={() => seekBy(10)}
+                      className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+                      <span className="absolute text-[7px] sm:text-[7.5px] font-bold font-mono mt-[1.5px]">
+                        10
+                      </span>
+                    </button>
+
+                    {/* Volume Icon + Compact White Horizontal Slider */}
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <button
+                        type="button"
+                        aria-label={isMuted ? 'تشغيل الصوت' : 'كتم الصوت'}
+                        onClick={toggleMute}
+                        className="w-7 h-7 rounded-lg hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
+                      >
+                        {isMuted || effectiveVolume <= 0.01 ? (
+                          <VolumeX className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                        ) : (
+                          <Volume2 className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                        )}
+                      </button>
+
+                      <div className="hidden sm:flex relative w-16 md:w-20 h-4 items-center">
+                        <div className="w-full h-[3px] rounded-full bg-white/30 overflow-hidden">
+                          <div
+                            className="h-full bg-white rounded-full"
+                            style={{width: `${effectiveVolume * 100}%`}}
+                          />
+                        </div>
+                        <div
+                          className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow"
+                          style={{left: `${effectiveVolume * 100}%`}}
+                        />
+                        <input
+                          type="range"
+                          aria-label="مستوى الصوت"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={effectiveVolume}
+                          onChange={(e) => handleVolumeSlider(Number(e.target.value))}
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Next Episode Trigger */}
+                    {hasNextEpisode && onNextEpisode && (
+                      <button
+                        type="button"
+                        onClick={onNextEpisode}
+                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/15 text-white/95 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                        <span className="hidden md:inline">الحلقة التالية</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Right Controls Cluster */}
+                  <div className="flex items-center gap-1.5 sm:gap-2.5">
+                    {/* Quality Pill */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu((m) => (m === 'quality' ? 'none' : 'quality'));
+                        wakeControls();
+                      }}
+                      className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-lg bg-white/[0.12] hover:bg-white/22 border border-white/[0.16] text-[10.5px] sm:text-[11px] font-semibold text-white transition-colors cursor-pointer font-mono"
+                    >
+                      {qualityBadge.full}
+                    </button>
+
+                    {/* Language / Server Pill */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu((m) => (m === 'servers' ? 'none' : 'servers'));
+                        wakeControls();
+                      }}
+                      className="inline-flex items-center px-2 sm:px-2.5 py-1 rounded-lg bg-white/[0.12] hover:bg-white/22 border border-white/[0.16] text-[10px] sm:text-[11px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      عربي / EN
+                    </button>
+
+                    {/* Bordered CC Button */}
+                    <button
+                      type="button"
+                      aria-label="الترجمة"
+                      onClick={() => {
+                        setCaptionsEnabled((c) => !c);
+                        setOpenMenu((m) => (m === 'cc' ? 'none' : 'cc'));
+                        wakeControls();
+                      }}
+                      className={`hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors cursor-pointer ${
+                        captionsEnabled ? 'text-white hover:bg-white/15' : 'text-white/45 hover:bg-white/10'
+                      }`}
+                    >
+                      <Captions className="w-4 h-4" />
+                    </button>
+
+                    {/* Fullscreen Toggle */}
+                    <button
+                      type="button"
+                      aria-label={isFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'}
+                      onClick={() => void toggleFullscreen()}
+                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
+                    >
+                      {isFullscreen ? (
+                        <Minimize className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                      ) : (
+                        <Maximize className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </MediaPlayer>
         ) : activeStream && activeStream.mode === 'iframe' ? (
           <div className="relative w-full h-full bg-black">
@@ -763,7 +1490,7 @@ export function CinemaPlayer({
         )}
       </div>
 
-      {/* Clean Server Switcher, Refresh & Native Player Control Strip */}
+      {/* Clean Translucent Server Switcher, Refresh & Native Player Control Strip */}
       {!isFullscreen && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#0e0d14]/55 backdrop-blur-xl border border-white/[0.08]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">

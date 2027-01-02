@@ -25,6 +25,11 @@ import {
   buildAndroidAiStudioBlueprintMarkdown,
   buildAndroidBuildManifestJson,
 } from './androidFullBuildBlueprint.ts';
+import {
+  POSTER_PRESETS,
+  buildPosterVariantSet,
+  readFormattedPosterManifest,
+} from './posterFormatter.ts';
 
 export interface AndroidBridgeDeps {
   isAllowedUrl: (rawUrl: string) => boolean;
@@ -98,13 +103,15 @@ function proxyImg(origin: string, abs: string | null): string | null {
 function formatAndroidItem(item: MediaItem, origin: string) {
   const absPoster = makeAbs(origin, item.poster);
   const absWide = makeAbs(origin, item.widePoster) || absPoster;
+  const posters = buildPosterVariantSet(origin, absPoster, absWide);
   return {
     id: item.id,
     title: item.title,
     type: item.type,
     poster: absPoster,
-    widePoster: absWide,
+    widePoster: posters.variants.wide || absWide,
     imageProxyUrl: proxyImg(origin, absPoster),
+    posters,
     episodeNumber: item.episodeNumber || null,
     badge: item.badge || null,
     sourceName: item.sourceName || 'ميمي',
@@ -1656,11 +1663,23 @@ dependencies {
       },
       player: buildFullPlayerMedia3Config(origin, settings),
       uiLayouts: buildDeviceUiLayouts(origin, settings, revision),
+      posterSystem: {
+        fitMode: 'contain-ambient',
+        androidScaleType: 'FIT_CENTER',
+        composeContentScale: 'Fit',
+        preservesFullPoster: true,
+        allowCrop: false,
+        posterFitTemplate: `${origin}/api/poster-fit?url={encodedUrl}&preset={preset}`,
+        presets: POSTER_PRESETS,
+        endpoint: `${origin}/api/android/posters`,
+      },
       endpoints: {
         uiLayouts: `${origin}/api/v5/ui-layouts`,
         designSystem: `${origin}/api/v5/design-system`,
         fullCatalog: `${origin}/api/v5/full-catalog`,
         syncStatus: `${origin}/api/v5/sync/status`,
+        posters: `${origin}/api/android/posters`,
+        posterFit: `${origin}/api/poster-fit`,
         liveSse: `${origin}/api/android/live`,
       },
       theme: {
@@ -1815,6 +1834,7 @@ dependencies {
       const origin = sanitizeOrigin(req);
       const detail = await deps.loadSeriesDetail(targetUrl);
       const absCover = makeAbs(origin, detail.cover);
+      const coverPosters = buildPosterVariantSet(origin, absCover, absCover);
       res.json({
         ok: true,
         data: {
@@ -1822,6 +1842,7 @@ dependencies {
           title: detail.title,
           cover: absCover,
           coverProxyUrl: proxyImg(origin, absCover),
+          posters: coverPosters,
           story: detail.story || '',
           cast: detail.cast,
           castLinks: detail.castLinks || [],
@@ -1852,6 +1873,7 @@ dependencies {
       const bestDirect = streams.find((s) => s.isDirectPlayable && s.playbackUrl) || null;
       const embedFallback = streams.find((s) => s.requiresWebView && s.playbackUrl) || null;
       const absPoster = makeAbs(origin, detail.poster);
+      const posters = buildPosterVariantSet(origin, absPoster, absPoster);
       const settings = deps.getSiteSettings();
 
       res.json({
@@ -1862,6 +1884,7 @@ dependencies {
           type: detail.type,
           poster: absPoster,
           posterProxyUrl: proxyImg(origin, absPoster),
+          posters,
           story: detail.story || '',
           cast: detail.cast,
           episodeNumber: detail.episodeNumber || null,
@@ -1953,6 +1976,72 @@ dependencies {
       });
     } catch {
       res.status(502).json({ok: false, error: 'تعذر جلب أعمال الممثل'});
+    }
+  });
+
+  // Complete formatted multi-screen poster pack for Android Phone, Tablet, Android TV & Google TV
+  router.get('/posters', async (req, res) => {
+    try {
+      const origin = sanitizeOrigin(req);
+      const savedManifest = readFormattedPosterManifest();
+      if (savedManifest && savedManifest.items.length > 0) {
+        return res.json({
+          ok: true,
+          source: 'manifest',
+          generatedAt: savedManifest.generatedAt,
+          totalWorks: savedManifest.totalWorks,
+          fitMode: 'contain-ambient',
+          androidScaleType: 'FIT_CENTER',
+          composeContentScale: 'Fit',
+          preservesFullPoster: true,
+          allowCrop: false,
+          presets: POSTER_PRESETS,
+          breakdown: savedManifest.breakdown,
+          items: savedManifest.items.map((entry) => ({
+            ...entry,
+            ...buildPosterVariantSet(origin, entry.originalUrl, entry.wideOriginalUrl),
+          })),
+        });
+      }
+
+      const catalog = await deps.loadHomeCatalog(false);
+      const map = new Map<string, MediaItem>();
+      for (const item of [
+        ...(catalog.featured || []),
+        ...(catalog.latestEpisodes || []),
+        ...(catalog.allSeries || []),
+        ...(catalog.movies || []),
+        ...(catalog.completedSeries || []),
+        ...((catalog.customSections || []).flatMap((s) => s.items || [])),
+      ]) {
+        if (item && item.id && item.poster) map.set(item.id, item);
+      }
+
+      const items = Array.from(map.values()).map((item) => {
+        const posters = buildPosterVariantSet(origin, makeAbs(origin, item.poster), makeAbs(origin, item.widePoster));
+        return {
+          id: item.id,
+          title: item.title,
+          type: item.type,
+          ...posters,
+        };
+      });
+
+      res.json({
+        ok: true,
+        source: 'live',
+        generatedAt: Date.now(),
+        totalWorks: items.length,
+        fitMode: 'contain-ambient',
+        androidScaleType: 'FIT_CENTER',
+        composeContentScale: 'Fit',
+        preservesFullPoster: true,
+        allowCrop: false,
+        presets: POSTER_PRESETS,
+        items,
+      });
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر تجهيز حزمة البوسترات المنسقة للأندرويد'});
     }
   });
 

@@ -91,15 +91,26 @@ export function MediaCard({
       >
         <div className="relative aspect-[16/9] rounded-2xl overflow-hidden bg-[#131118] border border-white/[0.08] group-hover:border-[#FF2442]/80 group-hover:shadow-[0_12px_28px_-10px_rgba(255,36,66,0.42)] transition-all duration-300">
           {imgSrc && !imgFailed ? (
-            <img
-              src={imgSrc}
-              alt={item.title}
-              referrerPolicy="no-referrer"
-              loading="lazy"
-              decoding="async"
-              onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover object-[50%_20%] transition-transform duration-500 group-hover:scale-105"
-            />
+            <>
+              <img
+                src={imgSrc}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                decoding="async"
+                className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover blur-xl scale-110 opacity-45 brightness-75"
+              />
+              <img
+                src={imgSrc}
+                alt={item.title}
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                decoding="async"
+                onError={() => setImgFailed(true)}
+                className="relative w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]"
+              />
+            </>
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-[#18141f] text-zinc-600">
               <Film className="w-8 h-8" />
@@ -170,15 +181,26 @@ export function MediaCard({
     >
       <div className="relative aspect-[2/3] rounded-2xl overflow-hidden bg-[#131118] border border-white/[0.08] group-hover:border-[#FF2442]/80 group-hover:shadow-[0_14px_30px_-12px_rgba(255,36,66,0.45)] transition-all duration-300">
         {imgSrc && !imgFailed ? (
-          <img
-            src={imgSrc}
-            alt={item.title}
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
-          />
+          <>
+            <img
+              src={imgSrc}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover blur-xl scale-110 opacity-45 brightness-75"
+            />
+            <img
+              src={imgSrc}
+              alt={item.title}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              onError={() => setImgFailed(true)}
+              className="relative w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]"
+            />
+          </>
         ) : (
           <div className="w-full h-full flex items-center justify-center bg-[#18141f] text-zinc-600">
             <Film className="w-8 h-8" />

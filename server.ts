@@ -20,6 +20,18 @@ import type {
 import {createApiV1Router, type CatalogCategory} from './server/apiV1.ts';
 import {createAndroidBridgeRouter} from './server/androidBridge.ts';
 import {
+  POSTER_PRESETS,
+  buildPosterVariantSet,
+  getPosterCacheStats,
+  isValidPosterPreset,
+  probeImageDimensions,
+  readFormattedPosterManifest,
+  renderFormattedPoster,
+  writeFormattedPosterManifest,
+  type FormattedPosterManifest,
+  type FormattedPosterManifestEntry,
+} from './server/posterFormatter.ts';
+import {
   buildAndroidAiStudioBlueprintMarkdown,
   buildAndroidBuildManifestJson,
 } from './server/androidFullBuildBlueprint.ts';
@@ -3243,6 +3255,183 @@ async function createServer() {
       res.send(buf);
     } catch {
       res.status(502).send('Image proxy error');
+    }
+  });
+
+  // Zero-crop, distortion-free poster formatter for Web & Android screens (Phone, Tablet, TV, Google TV)
+  app.get('/api/poster-fit', async (req, res) => {
+    const targetUrl = String(req.query.url || '').trim();
+    const rawPreset = String(req.query.preset || 'portrait').trim();
+    const format: 'webp' | 'jpg' = String(req.query.format || 'webp').toLowerCase() === 'jpg' ? 'jpg' : 'webp';
+
+    if (!isSafeExternalMediaUrl(targetUrl)) {
+      return res.status(400).json({ok: false, error: 'Invalid image URL'});
+    }
+    const preset = isValidPosterPreset(rawPreset) ? rawPreset : 'portrait';
+
+    try {
+      const upstream = await fetch(targetUrl, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Referer: `${new URL(targetUrl).origin}/`,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!upstream.ok) return res.status(upstream.status).send('Image unavailable');
+      const ct = upstream.headers.get('content-type') || 'image/jpeg';
+      if (!ct.startsWith('image/')) return res.status(415).send('Unsupported content type');
+      const contentLen = Number(upstream.headers.get('content-length') || 0);
+      if (contentLen > 12 * 1024 * 1024) {
+        return res.status(413).send('Image too large');
+      }
+      const rawBuf = Buffer.from(await upstream.arrayBuffer());
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > 12 * 1024 * 1024) {
+        return res.status(413).send('Invalid image payload size');
+      }
+
+      try {
+        const rendered = await renderFormattedPoster(rawBuf, preset, format, targetUrl);
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Mimi-Poster-Preset', preset);
+        res.setHeader('X-Mimi-Poster-Fit', 'contain-ambient');
+        res.setHeader('X-Mimi-Poster-Cache', rendered.cacheHit ? 'HIT' : 'MISS');
+        res.setHeader('Content-Type', rendered.contentType);
+        res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+        return res.send(rendered.buffer);
+      } catch {
+        // Safe fallback to original raw image if sharp cannot decode an exotic format (e.g. animated SVG)
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(rawBuf);
+      }
+    } catch {
+      return res.status(502).send('Poster formatter error');
+    }
+  });
+
+  // Public poster formatting preset specification & current batch manifest status
+  app.get('/api/posters/manifest', (req, res) => {
+    const manifest = readFormattedPosterManifest();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      ok: true,
+      fitMode: 'contain-ambient',
+      preservesFullPoster: true,
+      allowCrop: false,
+      presets: POSTER_PRESETS,
+      cache: getPosterCacheStats(),
+      manifest: manifest
+        ? {
+            version: manifest.version,
+            generatedAt: manifest.generatedAt,
+            totalWorks: manifest.totalWorks,
+            uniquePosters: manifest.uniquePosters,
+            breakdown: manifest.breakdown,
+          }
+        : null,
+    });
+  });
+
+  // Authenticated admin endpoint to run the poster formatter across all catalog works
+  app.post('/api/admin/posters/format', requireAdminAuth, async (req, res) => {
+    try {
+      const origin = `${req.protocol}://${req.get('x-forwarded-host') || req.get('host') || 'localhost:3000'}`;
+      const home = await loadHomeCatalog(false);
+      const map = new Map<string, MediaItem>();
+      for (const item of [
+        ...(home.featured || []),
+        ...(home.latestEpisodes || []),
+        ...(home.allSeries || []),
+        ...(home.movies || []),
+        ...(home.completedSeries || []),
+        ...((home.customSections || []).flatMap((s) => s.items || [])),
+      ]) {
+        if (item && item.id && item.poster) map.set(item.id, item);
+      }
+      const works = Array.from(map.values());
+      const uniqueUrls = Array.from(new Set(works.map((w) => w.poster).filter(Boolean)));
+      const probeCache = new Map<string, Awaited<ReturnType<typeof probeImageDimensions>> | null>();
+      let portrait = 0;
+      let landscape = 0;
+      let square = 0;
+      let failed = 0;
+
+      const batchSize = 6;
+      for (let i = 0; i < uniqueUrls.length; i += batchSize) {
+        await Promise.all(
+          uniqueUrls.slice(i, i + batchSize).map(async (url) => {
+            if (!isSafeExternalMediaUrl(url)) {
+              probeCache.set(url, null);
+              failed += 1;
+              return;
+            }
+            try {
+              const r = await fetch(url, {
+                headers: {'User-Agent': USER_AGENT, Referer: `${new URL(url).origin}/`},
+                signal: AbortSignal.timeout(8000),
+              });
+              if (!r.ok || !(r.headers.get('content-type') || '').startsWith('image/')) {
+                probeCache.set(url, null);
+                failed += 1;
+                return;
+              }
+              const buf = Buffer.from(await r.arrayBuffer());
+              const meta = await probeImageDimensions(buf);
+              probeCache.set(url, meta);
+              if (meta.orientation === 'portrait') portrait += 1;
+              else if (meta.orientation === 'landscape') landscape += 1;
+              else square += 1;
+            } catch {
+              probeCache.set(url, null);
+              failed += 1;
+            }
+          }),
+        );
+      }
+
+      const now = Date.now();
+      const entries: FormattedPosterManifestEntry[] = works.map((item) => {
+        const meta = probeCache.get(item.poster) || null;
+        const vs = buildPosterVariantSet(origin, item.poster, item.widePoster);
+        return {
+          id: item.id,
+          title: item.title,
+          type: item.type,
+          originalUrl: vs.original || item.poster,
+          ...(vs.wideOriginal ? {wideOriginalUrl: vs.wideOriginal} : {}),
+          ...(meta ? meta : {}),
+          fitMode: 'contain-ambient',
+          preservesFullPoster: true,
+          allowCrop: false,
+          variants: vs.variants,
+          screenTargets: vs.screenTargets,
+          updatedAt: now,
+        };
+      });
+
+      const manifest: FormattedPosterManifest = {
+        version: '1.0.0',
+        generatedAt: now,
+        totalWorks: entries.length,
+        uniquePosters: uniqueUrls.length,
+        breakdown: {portrait, landscape, square, failed},
+        presets: POSTER_PRESETS,
+        items: entries,
+      };
+      writeFormattedPosterManifest(manifest);
+      bumpPlatformRevision('catalog');
+      res.json({
+        ok: true,
+        totalWorks: manifest.totalWorks,
+        uniquePosters: manifest.uniquePosters,
+        breakdown: manifest.breakdown,
+        generatedAt: manifest.generatedAt,
+      });
+    } catch {
+      res.status(500).json({ok: false, error: 'تعذر تنفيذ تنسيق البوسترات حالياً'});
     }
   });
 
