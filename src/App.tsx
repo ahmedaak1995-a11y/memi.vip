@@ -937,7 +937,15 @@ export default function App() {
       activeWorkTitle,
     );
 
-    if (targetPath && targetPath !== window.location.pathname) {
+    const safeDecode = (p: string) => {
+      try {
+        return decodeURIComponent(p);
+      } catch {
+        return p;
+      }
+    };
+
+    if (targetPath && safeDecode(targetPath) !== safeDecode(window.location.pathname)) {
       try {
         // Preserve history sentinel state used by native Android/iOS swipe back
         window.history.replaceState(window.history.state, '', targetPath);
