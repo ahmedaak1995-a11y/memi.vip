@@ -991,12 +991,16 @@ export function CinemaPlayer({
         tabIndex={0}
         data-player-container="true"
         data-mimi-idle={!chromeShown && isPlaying ? 'true' : 'false'}
-        onPointerMove={wakeControls}
-        onPointerDown={() => {
-          if (openMenu !== 'none') return;
-          wakeControls();
+        onPointerMove={(e) => {
+          if (e.pointerType === 'mouse') {
+            wakeControls();
+          }
         }}
-        onTouchStart={wakeControls}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') {
+            wakeControls();
+          }
+        }}
         onKeyDown={handleKeyDown}
         onMouseLeave={() => {
           if (isPlaying && openMenu === 'none' && !isSeeking) {
@@ -1004,7 +1008,7 @@ export function CinemaPlayer({
             setControlsVisible(false);
           }
         }}
-        className="mimi-player-shell relative w-full aspect-video min-h-[220px] rounded-2xl overflow-hidden bg-[#050406] ring-1 ring-white/12 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88)] focus:outline-none select-none"
+        className="mimi-player-shell touch-manipulation relative w-full aspect-video min-h-[220px] rounded-2xl overflow-hidden bg-[#050406] ring-1 ring-white/12 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88)] focus:outline-none select-none"
       >
         {showDirectVideo && activeStream ? (
           <>
@@ -1133,7 +1137,7 @@ export function CinemaPlayer({
                 e.stopPropagation();
                 void toggleFullscreen();
               }}
-              className="absolute inset-0 z-10 w-full h-full bg-transparent border-0 cursor-pointer"
+              className="touch-manipulation absolute inset-0 z-10 w-full h-full bg-transparent border-0 cursor-pointer"
             />
 
             {/* Buffering spinner */}
@@ -1176,6 +1180,7 @@ export function CinemaPlayer({
             {/* TOP FLOATING FROSTED GLASS CAPSULE */}
             <div
               dir="ltr"
+              onPointerDown={() => scheduleHideControls()}
               className={`absolute top-2.5 sm:top-4 inset-x-2.5 sm:inset-x-4 z-30 transition-all duration-300 ${
                 chromeShown
                   ? 'opacity-100 translate-y-0 pointer-events-auto'
@@ -1418,6 +1423,7 @@ export function CinemaPlayer({
             {/* BOTTOM FLOATING FROSTED GLASS CAPSULE */}
             <div
               dir="ltr"
+              onPointerDown={() => scheduleHideControls()}
               className={`absolute bottom-2.5 sm:bottom-4 inset-x-2.5 sm:inset-x-4 z-30 transition-all duration-300 ${
                 chromeShown
                   ? 'opacity-100 translate-y-0 pointer-events-auto'
