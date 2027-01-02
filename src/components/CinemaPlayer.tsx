@@ -197,9 +197,19 @@ export function CinemaPlayer({
   const idleTimerRef = useRef<number | null>(null);
   const progressReportRef = useRef<number>(0);
   const hasRestoredTimeRef = useRef<boolean>(false);
+  const initialTimeRef = useRef<number>(initialTime);
+  const lastEpisodeKeyRef = useRef<string>('');
   const triedFailoverKeysRef = useRef<Set<string>>(new Set());
   const networkRetryCountRef = useRef<number>(0);
   const mediaRetryCountRef = useRef<number>(0);
+
+  // Capture initial resume time strictly ONCE per episode (never re-trigger stream reload on progress updates)
+  const normalizedEpisodeUrl = (episodeUrl || '').trim().replace(/\/+$/, '');
+  if (lastEpisodeKeyRef.current !== normalizedEpisodeUrl) {
+    lastEpisodeKeyRef.current = normalizedEpisodeUrl;
+    initialTimeRef.current = initialTime;
+    hasRestoredTimeRef.current = false;
+  }
 
   const isIos = useMemo(() => detectIosTouchDevice(), []);
   const hasAndroidBridge = useMemo(() => Boolean(getMedia3Bridge()), []);
@@ -256,11 +266,25 @@ export function CinemaPlayer({
       setIsFullscreen(active);
       notifyFullscreenState(active);
     };
+    const onExternalExitFs = () => {
+      const video = videoRef.current as WebKitVideoElement | null;
+      try {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else if (video?.webkitDisplayingFullscreen && video.webkitExitFullscreen) {
+          video.webkitExitFullscreen();
+        }
+      } catch {
+        // ignore
+      }
+    };
     document.addEventListener('fullscreenchange', syncFs);
     document.addEventListener('webkitfullscreenchange', syncFs);
+    window.addEventListener('mimi:exit-player-fullscreen', onExternalExitFs);
     return () => {
       document.removeEventListener('fullscreenchange', syncFs);
       document.removeEventListener('webkitfullscreenchange', syncFs);
+      window.removeEventListener('mimi:exit-player-fullscreen', onExternalExitFs);
       notifyFullscreenState(false);
     };
   }, []);
@@ -400,7 +424,7 @@ export function CinemaPlayer({
     return () => {
       cancelled = true;
     };
-  }, [episodeUrl, reloadTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [normalizedEpisodeUrl, reloadTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeStream = streams[activeIndex] || null;
 
@@ -451,10 +475,12 @@ export function CinemaPlayer({
     setErrorMsg('تعذر تشغيل السيرفر الحالي، جرّب سيرفر آخر أو أعد تحميل السيرفرات.');
   };
 
+  const activeStreamMode = activeStream?.mode || '';
+
   // Attach & manage local bundled hls.js / native HLS / MP4 playback
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !activeStream || activeStream.mode === 'iframe' || !playableMediaUrl) {
+    if (!video || !activeStreamMode || activeStreamMode === 'iframe' || !playableMediaUrl) {
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -470,10 +496,11 @@ export function CinemaPlayer({
     setErrorMsg(null);
 
     const restoreSavedTime = () => {
-      if (cancelled || hasRestoredTimeRef.current || initialTime <= 12) return;
+      const targetResume = initialTimeRef.current;
+      if (cancelled || hasRestoredTimeRef.current || targetResume <= 12) return;
       try {
-        if (Number.isFinite(video.duration) && initialTime < video.duration - 10) {
-          video.currentTime = initialTime;
+        if (Number.isFinite(video.duration) && targetResume < video.duration - 10) {
+          video.currentTime = targetResume;
           hasRestoredTimeRef.current = true;
         }
       } catch {
@@ -510,7 +537,7 @@ export function CinemaPlayer({
       hlsRef.current = null;
     }
 
-    const isHls = activeStream.mode === 'hls';
+    const isHls = activeStreamMode === 'hls';
     const canPlayNativeHls = Boolean(
       video.canPlayType('application/vnd.apple.mpegurl') ||
         video.canPlayType('application/x-mpegurl'),
@@ -639,7 +666,7 @@ export function CinemaPlayer({
         }
       }
     };
-  }, [activeStream, playableMediaUrl, episodeUrl, initialTime, isIos]);
+  }, [activeStreamMode, playableMediaUrl, normalizedEpisodeUrl, isIos]);
 
   // Countdown for automatic next episode
   useEffect(() => {

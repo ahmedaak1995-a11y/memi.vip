@@ -3,7 +3,7 @@ export interface PwaUpdateCallbacks {
   onOfflineReady?: () => void;
 }
 
-const UPDATE_CHECK_INTERVAL_MS = 20 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 export async function initPwaRuntime(callbacks: PwaUpdateCallbacks = {}): Promise<() => void> {
   if (typeof window === 'undefined') return () => {};
@@ -34,13 +34,11 @@ export async function initPwaRuntime(callbacks: PwaUpdateCallbacks = {}): Promis
   }
 
   let cleanupInterval: number | null = null;
-  let onVisible: (() => void) | null = null;
-  let onOnline: (() => void) | null = null;
 
   try {
     const {registerSW} = await import('virtual:pwa-register');
     const updateSW = registerSW({
-      immediate: true,
+      immediate: false,
       onNeedRefresh() {
         callbacks.onNeedRefresh?.(() => {
           void updateSW(true);
@@ -56,12 +54,6 @@ export async function initPwaRuntime(callbacks: PwaUpdateCallbacks = {}): Promis
           void registration.update().catch(() => {});
         };
         cleanupInterval = window.setInterval(triggerCheck, UPDATE_CHECK_INTERVAL_MS);
-        onVisible = () => {
-          if (document.visibilityState === 'visible') triggerCheck();
-        };
-        onOnline = triggerCheck;
-        document.addEventListener('visibilitychange', onVisible);
-        window.addEventListener('online', onOnline);
       },
     });
   } catch {
@@ -70,7 +62,5 @@ export async function initPwaRuntime(callbacks: PwaUpdateCallbacks = {}): Promis
 
   return () => {
     if (cleanupInterval) window.clearInterval(cleanupInterval);
-    if (onVisible) document.removeEventListener('visibilitychange', onVisible);
-    if (onOnline) window.removeEventListener('online', onOnline);
   };
 }

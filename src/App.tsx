@@ -402,6 +402,7 @@ export default function App() {
   const [watchParentSeries, setWatchParentSeries] = useState<SeriesDetail | null>(null);
   const [watchLoading, setWatchLoading] = useState(false);
   const [watchError, setWatchError] = useState<string | null>(null);
+  const [watchRetryTick, setWatchRetryTick] = useState<number>(0);
   const [watchSelectedSeasonNum, setWatchSelectedSeasonNum] = useState<number>(1);
 
   const [actorDetail, setActorDetail] = useState<ActorFilmographyResponse | null>(null);
@@ -694,7 +695,7 @@ export default function App() {
         };
         setSiteSettings((prev) => {
           const prevTs = extractConfigTimestampMs(prev);
-          if (prevTs > 0 && remoteTs > 0 && remoteTs < prevTs) {
+          if (prevTs > 0 && remoteTs > 0 && remoteTs <= prevTs) {
             return prev;
           }
           const normalized = normalizeSiteSettings(stamped, prev);
@@ -971,26 +972,38 @@ export default function App() {
     document.title = pageTitle;
   }, [isAdminRoute, isEmbedMode, view, seriesDetail, watchDetail, siteSettings.siteName]);
 
-  // Autonomous 25-second background refresh aligned with shooflive.vip server sync + SSE
+  // Calm background sync aligned with server revision SSE — paused while user is watching video
+  const viewKindRef = useRef<ViewState['kind']>(view.kind);
+  viewKindRef.current = view.kind;
+  const lastBgSyncRef = useRef<number>(Date.now());
+
   useEffect(() => {
     if (isAdminRoute || isEmbedMode) return;
-    const intervalMs = 25 * 1000;
-    const interval = window.setInterval(() => {
+    const intervalMs = 5 * 60 * 1000;
+    const minFocusGapMs = 2 * 60 * 1000;
+
+    const runQuietSync = (force = false) => {
+      if (viewKindRef.current === 'watch') return;
+      const now = Date.now();
+      if (!force && now - lastBgSyncRef.current < minFocusGapMs) return;
+      lastBgSyncRef.current = now;
       void silentRefreshHome();
       void fetchSiteConfig();
-    }, intervalMs);
+    };
+
+    const interval = window.setInterval(() => runQuietSync(true), intervalMs);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        void silentRefreshHome();
+        runQuietSync(false);
       }
     };
     const onOnline = () => {
-      void silentRefreshHome();
+      runQuietSync(false);
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online', onOnline);
 
-    // Real-time Server-Sent Events subscription so users silently receive new episodes & settings
+    // Real-time Server-Sent Events subscription (only refreshes when server revision actually increases)
     let evtSource: EventSource | null = null;
     let refreshTimer: number | null = null;
     try {
@@ -1004,11 +1017,11 @@ export default function App() {
             if (rev > 0 && rev > readCachedRevision()) {
               clearStaleContentCaches();
               writeCachedRevision(rev);
+              if (viewKindRef.current === 'watch') return;
               if (refreshTimer) window.clearTimeout(refreshTimer);
               refreshTimer = window.setTimeout(() => {
-                void silentRefreshHome();
-                void fetchSiteConfig();
-              }, 700);
+                runQuietSync(true);
+              }, 900);
             }
           } catch {
             // Ignore malformed SSE payload
@@ -1019,11 +1032,6 @@ export default function App() {
         });
         evtSource.addEventListener('update', (e) => {
           handleRevisionPayload((e as MessageEvent).data);
-          if (refreshTimer) window.clearTimeout(refreshTimer);
-          refreshTimer = window.setTimeout(() => {
-            void silentRefreshHome();
-            void fetchSiteConfig();
-          }, 900);
         });
       }
     } catch {
@@ -1037,7 +1045,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [silentRefreshHome, fetchSiteConfig, isAdminRoute, isEmbedMode, siteSettings.syncIntervalMinutes]);
+  }, [silentRefreshHome, fetchSiteConfig, isAdminRoute, isEmbedMode]);
 
   // Initialize two-tier IndexedDB cache hydration and cross-browser PWA Service Worker auto-updater
   useEffect(() => {
@@ -1508,7 +1516,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [view]);
+  }, [view.kind, view.kind === 'watch' ? view.url : '', watchRetryTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load Actor filmography
   useEffect(() => {
@@ -1777,10 +1785,16 @@ export default function App() {
   }, []);
 
   const currentHero = featured[heroIdx] || featured[0];
+  const watchUrlKey = view.kind === 'watch' ? view.url : '';
+  const lockedResumeRef = useRef<{url: string; seconds: number}>({url: '', seconds: 0});
   const savedProgressForWatch = useMemo(() => {
-    if (view.kind !== 'watch') return 0;
-    return watchHistory.find((h) => h.url === view.url)?.progressSeconds || 0;
-  }, [view, watchHistory]);
+    if (!watchUrlKey) return 0;
+    if (lockedResumeRef.current.url !== watchUrlKey) {
+      const found = watchHistoryRef.current.find((h) => h.url === watchUrlKey)?.progressSeconds || 0;
+      lockedResumeRef.current = {url: watchUrlKey, seconds: found};
+    }
+    return lockedResumeRef.current.seconds;
+  }, [watchUrlKey]);
 
   if (isAdminRoute) {
     return (
@@ -1811,7 +1825,7 @@ export default function App() {
               <p className="text-base font-semibold text-white">{watchError}</p>
               <button
                 type="button"
-                onClick={() => setView({...view})}
+                onClick={() => setWatchRetryTick((t) => t + 1)}
                 className="btn-cinema-primary px-5 py-2.5 rounded-xl font-bold text-sm cursor-pointer"
               >
                 إعادة المحاولة
@@ -1819,7 +1833,7 @@ export default function App() {
             </div>
           ) : (
             <CinemaPlayer
-              episodeUrl={watchDetail?.url || view.url}
+              episodeUrl={view.url}
               title={watchDetail?.title || ''}
               poster={watchDetail?.poster || ''}
               servers={watchDetail?.servers || []}
@@ -3385,7 +3399,7 @@ export default function App() {
                 <p className="text-base font-semibold text-white">{watchError}</p>
                 <button
                   type="button"
-                  onClick={() => setView({...view})}
+                  onClick={() => setWatchRetryTick((t) => t + 1)}
                   className="btn-cinema-primary px-6 py-2.5 rounded-lg text-sm font-bold cursor-pointer"
                 >
                   إعادة المحاولة
@@ -3394,7 +3408,7 @@ export default function App() {
             ) : (
               <>
                 <CinemaPlayer
-                  episodeUrl={watchDetail?.url || view.url}
+                  episodeUrl={view.url}
                   title={watchDetail?.title || view.fallbackItem?.title || ''}
                   poster={watchDetail?.poster || view.fallbackItem?.poster || ''}
                   servers={watchDetail?.servers || []}
